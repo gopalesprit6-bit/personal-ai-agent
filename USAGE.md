@@ -24,7 +24,34 @@ Git ~300 MB, Ollama ~600 MB, local models ~2 GB (low RAM) to ~12 GB
 (16 GB+ RAM), Playwright Chromium ~125 MB, Python packages ~50-100 MB.
 See `INSTALL-WINDOWS.md` / `INSTALL-LINUX.md` for the exact list.
 
-## 2. The four modes
+## 2. Everything you have to download separately (complete list)
+
+Nothing here is a surprise — this is the whole list. The installer
+tries to auto-install anything that is missing (winget on Windows,
+apt on Linux). If it cannot install something, it prints exactly what
+is still missing and the link to get it. Nothing about the downloads
+is left for you to guess.
+
+| What | Size | Where to get it | Notes |
+|---|---|---|---|
+| Python 3 (3.11+) | ~30 MB installer | https://www.python.org/downloads/ — or winget (`winget install Python.Python.3.12`) / apt (`sudo apt-get install python3 python3-venv python3-pip`) | Required. The installer auto-installs it if missing. |
+| Git | ~60 MB | https://git-scm.com/download/ — or winget (`winget install Git.Git`) / apt (`sudo apt-get install git`) | Required, to clone this repo. The installer auto-installs it if missing. |
+| Ollama | ~1 GB (download ~600 MB) | https://ollama.com/download | Required for local models. The installer auto-installs it if missing. |
+| Ollama model: llama3.2:3b (minimum) | ~2 GB | `ollama pull llama3.2:3b` | The minimum local model. Chat works with just this one — no API key needed. |
+| Ollama model: qwen2.5-coder:7b | ~4.7 GB | `ollama pull qwen2.5-coder:7b` | Code model. Pulled automatically on machines with 8 GB+ RAM. |
+| Ollama model: llava:7b | ~4.7 GB | `ollama pull llava:7b` | Vision model (reads images). Pulled automatically on machines with 16 GB+ RAM. |
+| Ollama model: Dolphin Mistral 24B Q3_K_M | ~11 GB | `ollama pull hf.co/bartowski/cognitivecomputations_Dolphin-Mistral-24B-Venice-Edition-GGUF:Q3_K_M` | The big local model. Pulled only on request, not by the installer. |
+| Playwright Chromium | ~125 MB | Automatic — the setup downloads it (`playwright install chromium`) | No manual download. Only needed for the browser tool. |
+| Python packages | ~50-100 MB | Automatic — `pip install -r requirements.txt` | No manual download. FastAPI, uvicorn, httpx and the rest. |
+
+The full local-model set used here is about **22 GB** in total
+(2 + 4.7 + 4.7 + 11 GB). You do **not** need all of it: the minimum
+is just `llama3.2:3b` (~2 GB), and the installer only pulls the models
+that fit your machine's RAM. Everything on this list is free — no
+purchase, no subscription. The only thing that ever needs a key is a
+hosted model (Gemini, Groq, DeepSeek, Venice), and those are optional.
+
+## 3. The four modes
 
 Open the agent page (Windows: http://localhost:8000, Kali:
 http://localhost:8001). The mode buttons are at the top.
@@ -49,7 +76,7 @@ http://localhost:8001). The mode buttons are at the top.
     executed step by step, with all models helping where a decision is
     needed. Example: "Ping google.com and report the result."
 
-## 3. Secure vault (saved logins)
+## 4. Secure vault (saved logins)
 
 The **Saved Logins** panel on the agent page stores logins encrypted
 on this machine only. To save one: type the site name, the site URL,
@@ -64,7 +91,7 @@ The agent fills the username and password from the vault and submits
 the form. It will never type a password that is not saved in the vault,
 and it never asks you for a password in chat.
 
-## 4. Memory
+## 5. Memory
 
 Tell the agent something to remember by writing it in chat, for
 example: "remember that my favourite colour is teal" or "note that the
@@ -76,7 +103,7 @@ The **Memory** panel on the agent page lists everything it remembers.
 You can delete any fact there, and you can add one directly. Memory
 lives in `data/memory.json` on this machine only.
 
-## 5. Visible terminal
+## 6. Visible terminal
 
 Tick the **"Run in visible terminal"** checkbox before you send a task.
 The agent then runs the command in a real terminal window on your
@@ -86,7 +113,7 @@ yourself. The window stays open after the command finishes. The chat
 also gives you a systematic written result of the same run, so you get
 both: the live terminal and the summary.
 
-## 6. The half-answer rule
+## 7. The half-answer rule
 
 If a model gives a half answer, or cannot answer a piece at all, the
 agent does **not** accept it. It breaks that piece down again into
@@ -96,7 +123,7 @@ invents an answer — if a piece is still incomplete after the retries,
 it tells you plainly which models tried and what is missing. This
 costs nothing extra: only free models are ever used.
 
-## 7. Add your own model
+## 8. Add your own model
 
 1. Put the provider's API key in `.env` (one line, e.g. `MY_KEY=...`).
    Get the key from the provider's website (Groq, Gemini, DeepSeek,
@@ -112,7 +139,7 @@ costs nothing extra: only free models are ever used.
    model needs no key — just `ollama pull <name>` and an `ollama` entry.
    See also the "Adding models" section in `README.md`.
 
-## 8. Kali always-ready
+## 9. Kali always-ready
 
 On Kali the agent runs as a real **systemd service**
 (`personal-ai-agent.service`): it starts when Kali boots, restarts
@@ -128,7 +155,7 @@ systemctl is-active personal-ai-agent.service    # active
 curl http://localhost:8001/api/health            # {"ok":true}
 ```
 
-## 9. Troubleshooting
+## 10. Troubleshooting
 
 - **Agent page won't open (Windows)** — the agent is not running.
   Double-click the **Personal AI Agent** desktop shortcut, or run
@@ -151,7 +178,7 @@ curl http://localhost:8001/api/health            # {"ok":true}
   is downloaded. Run `ollama serve` in one terminal and
   `ollama pull llama3.2` in another, then reload the page.
 
-## 10. Your API keys (.env) are never in the repo
+## 11. Your API keys (.env) are never in the repo
 
 `.env` (your real API keys) is in `.gitignore` and is never committed
 or pushed — the repo only ships a blank `.env.example` template. To
