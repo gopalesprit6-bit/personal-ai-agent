@@ -86,6 +86,9 @@ def build_launch(command: str) -> dict:
     script_text = (
         "#!/bin/bash\n"
         f"cd {WORKSPACE}\n"
+        "# Tools like cowsay live in /usr/games, which a non-login shell\n"
+        "# does not have on PATH — add the tool directories first.\n"
+        "export PATH=\"$PATH:/usr/games:/usr/local/games:/usr/sbin:/sbin\"\n"
         f"{{ {command}; }} 2>&1 | tee {log}\n"
         f"echo {DONE_MARKER} >> {log}\n"
     )

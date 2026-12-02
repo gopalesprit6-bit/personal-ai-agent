@@ -113,6 +113,13 @@ yourself. The window stays open after the command finishes. The chat
 also gives you a systematic written result of the same run, so you get
 both: the live terminal and the summary.
 
+### If a tool is missing, the agent downloads it itself
+
+If a task needs a tool that is not installed, the agent downloads it
+itself (apt/pip/curl) and waits up to 10 minutes for the download to
+finish, then uses the tool and reports the result. On Kali it installs
+with sudo (passwordless). No extra step is needed from you.
+
 ## 7. The half-answer rule
 
 If a model gives a half answer, or cannot answer a piece at all, the

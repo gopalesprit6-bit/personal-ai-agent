@@ -5,6 +5,7 @@ exactly what the agent did. A blocklist stops obviously destructive commands.
 Nothing here ever touches files outside the workspace folder.
 """
 
+import os
 import subprocess
 from datetime import datetime
 from pathlib import Path
@@ -12,6 +13,23 @@ from pathlib import Path
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 WORKSPACE = PROJECT_DIR / "workspace"
 LOG_PATH = PROJECT_DIR / "logs" / "tool-actions.log"
+
+# Extra directories that hold real tools but are not in a non-login
+# shell's default PATH (e.g. cowsay lives in /usr/games on Kali/Debian).
+# Every shell command the agent runs gets these on its PATH so an
+# installed tool is actually found afterwards.
+EXTRA_PATH_DIRS = ("/usr/games", "/usr/local/games", "/usr/sbin", "/sbin")
+
+
+def _shell_env() -> dict:
+    """Environment for shell commands: PATH extended with tool dirs."""
+    env = dict(os.environ)
+    path = env.get("PATH", "")
+    for extra in EXTRA_PATH_DIRS:
+        if extra not in path.split(os.pathsep):
+            path = path + os.pathsep + extra if path else extra
+    env["PATH"] = path
+    return env
 
 # Substrings that mark a shell command as too dangerous to run. Checked
 # case-insensitively against the whole command before it runs.
@@ -40,17 +58,109 @@ def _safe_path(relative: str) -> Path:
     return target
 
 
+# Commands that can legitimately take minutes (installs and downloads).
+# These run detached (nohup) with output to a log file, then run_shell
+# polls the log until the command finishes (up to 10 minutes) instead of
+# killing it after 30 seconds. This is how the agent installs a missing
+# tool and waits for it: the download is never cut off mid-way.
+LONG_OP_MARKERS = (
+    "apt-get install", "apt-get update", "apt install", "apt update",
+    "pip install", "pip3 install", "pip download",
+    "curl -o", "curl -O", "curl --output", "wget ",
+    "git clone", "git pull", "git fetch",
+    "ollama pull", "ollama run",
+    "npm install", "npm ci", "npx ",
+    "dpkg -i", "snap install", "flatpak install",
+    "make ", "cmake ", "go install", "cargo install",
+    "gem install", "composer install",
+)
+LONG_OP_TIMEOUT = 600  # 10 minutes: the longest a download/install may take
+LONG_OP_POLL = 5       # seconds between log checks
+
+
+def _run_long(command: str) -> str:
+    """Run a long install/download detached, poll its log until it ends.
+
+    The process is detached with nohup, so even if the chat request is
+    cancelled the download keeps going and the tool still gets installed.
+    """
+    import time
+
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    log = PROJECT_DIR / "logs" / f"long-run-{stamp}.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    # nohup + & detaches the command; the trailing marker tells us it ended.
+    detached = (
+        f"nohup bash -c {command!r} > {str(log)!r} 2>&1; "
+        f"echo \"__LONG_DONE__:$?\" >> {str(log)!r} &"
+    )
+    try:
+        subprocess.run(
+            detached, shell=True, cwd=WORKSPACE, capture_output=True,
+            text=True, timeout=15, env=_shell_env(),
+        )
+    except Exception as error:  # noqa: BLE001 - report any launch failure plainly
+        return f"Could not start the long command: {error}"
+    _log("run_shell LONG START", f"{command} -> log {log.name}")
+    waited = 0
+    while waited < LONG_OP_TIMEOUT:
+        time.sleep(LONG_OP_POLL)
+        waited += LONG_OP_POLL
+        try:
+            text = log.read_text(encoding="utf-8", errors="replace")
+        except FileNotFoundError:
+            continue
+        if "__LONG_DONE__:" in text:
+            output = text.replace("__LONG_DONE__:", "").strip()
+            _log("run_shell LONG DONE", f"{command} -> {waited}s")
+            return output or "(long command finished, no output)"
+    _log("run_shell LONG TIMEOUT", f"{command} -> {waited}s")
+    return (
+        f"Still running after {LONG_OP_TIMEOUT} seconds. "
+        f"The download/install continues in the background; "
+        f"its output is in logs/{log.name} — check it and continue."
+    )
+
+
+def _ensure_sudo(command: str) -> str:
+    """On Linux, package-manager commands need root; add sudo if missing.
+
+    The agent runs as an unprivileged user, and sudo is passwordless for
+    it (kali-trusted group), so `apt install x` becomes
+    `sudo apt install x`. Commands that already have sudo are untouched.
+    """
+    import platform
+    import re
+
+    if platform.system() != "Linux":
+        return command
+    # Prepend sudo to apt/apt-get/dpkg/snap/flatpak unless already sudo'd.
+    # The negative lookbehind skips occurrences already preceded by "sudo ".
+    pattern = re.compile(r"(?<!sudo )(\b(?:apt-get|apt|dpkg|snap|flatpak)\b)")
+    return pattern.sub(r"sudo \1", command)
+
+
 def run_shell(command: str, timeout: int = 30) -> str:
-    """Run a shell command with the workspace as its working directory."""
+    """Run a shell command with the workspace as its working directory.
+
+    Install/download commands run detached and are polled for up to
+    10 minutes, so a missing tool is fetched and the agent waits for it
+    instead of timing out. Anything else keeps the 30-second limit.
+    On Linux, package-manager commands get sudo added automatically.
+    """
     lowered = command.lower()
     for blocked in BLOCKED_COMMANDS:
         if blocked in lowered:
             _log("run_shell BLOCKED", command)
             return f"Blocked: this command looks destructive ({blocked!r})."
+    command = _ensure_sudo(command)
+    lowered = command.lower()
+    if any(marker in lowered for marker in LONG_OP_MARKERS):
+        return _run_long(command)
     try:
         result = subprocess.run(
             command, shell=True, cwd=WORKSPACE, capture_output=True,
-            text=True, timeout=timeout,
+            text=True, timeout=timeout, env=_shell_env(),
         )
         output = (result.stdout + result.stderr).strip()
         _log("run_shell", f"{command} -> exit {result.returncode}")

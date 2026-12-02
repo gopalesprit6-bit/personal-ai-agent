@@ -76,7 +76,10 @@ def _os_note() -> str:
         return ("You are running on macOS. Use macOS / bash commands.")
     return ("You are running on Linux (Kali). Use bash commands: "
             "ping uses -c for count (e.g. ping -c 4 google.com); "
-            "list files with ls; paths use forward slashes.")
+            "list files with ls; paths use forward slashes. "
+            "To install a missing tool, use sudo (it needs no password "
+            "here), e.g. sudo apt-get install -y <tool>; plain apt "
+            "without sudo will fail with a permission error.")
 
 # How many pieces a question is split into (2-6), and how many plan steps
 # a task is broken into at most.
