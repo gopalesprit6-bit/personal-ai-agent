@@ -213,10 +213,17 @@ def _is_placeholder(content: str) -> bool:
         return True
     if re.fullmatch(r"<[^>]{0,120}>", stripped):
         return True
+    # A bare variable reference ($report, ${content}) is a placeholder:
+    # the model wrote the variable NAME instead of its value.
+    if re.fullmatch(r"\$[A-Za-z_][A-Za-z0-9_]*", stripped):
+        return True
+    if re.fullmatch(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}", stripped):
+        return True
     lowered = stripped.lower()
     for phrase in (
         "will be generated",
         "generated from previous steps",
+        "generated after analysis",
         "content to be added",
         "to be filled",
         "placeholder",

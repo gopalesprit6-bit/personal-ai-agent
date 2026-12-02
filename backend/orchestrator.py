@@ -810,6 +810,54 @@ def _replan_step(step_text: str, context: str, planner: dict) -> list[dict]:
     return []
 
 
+VERIFY_PROMPT = """You are a fact-checker. Below are VERIFIED FACTS gathered from real sources (a repo README, a website, search results), followed by a REPORT that was just written from those facts.
+
+Your job: does the report contain any claim that CONTRADICTS the facts? A contradiction means the report states something the facts say is false - for example the facts say "pure HTML, no libraries" and the report says "built with React", or the facts say "no package.json" and the report says "run npm install", or the facts list files index.html/style.css/app.js and the report claims a src/ folder exists.
+
+Reply with exactly one line: YES followed by the contradictions (one per line), or NO if nothing contradicts the facts. Do not add anything else.
+
+VERIFIED FACTS:
+"""
+
+
+def _verify_written_file(path: str, context: str, planner: dict) -> str | None:
+    """Check a just-written file against the facts gathered so far.
+
+    Gopal's god-level rule: a report must use ONLY the facts gathered from
+    real sources, never a guess. A weak model can write a confident but
+    wrong report (e.g. claiming React/Tailwind/npm for a pure HTML/CSS/JS
+    repo it just read). That passes every other check - the write
+    "succeeded", the text is real, it is not a placeholder - so nothing
+    catches it. This verification is the catch: a second model call reads
+    the file back and compares it with the gathered facts. Returns the
+    contradiction list when the file contradicts the facts, else None.
+    Skipped when the file is tiny or no model is available.
+    """
+    try:
+        content = TOOLS["read_file"](path)
+    except Exception:  # noqa: BLE001 - a failed read is not a contradiction
+        return None
+    if not content or len(content.strip()) < 200:
+        return None
+    if not context.strip():
+        return None
+    try:
+        reply, _ = _call(
+            planner,
+            _memory_messages() + [
+                {"role": "user",
+                 "content": VERIFY_PROMPT + context[:4000]
+                            + "\n\nREPORT:\n" + content[:4000]}],
+            "chat",
+        )
+    except ModelUnavailable:
+        return None
+    first = reply.strip().splitlines()[0].strip().upper() if reply.strip() else ""
+    if first.startswith("YES"):
+        return reply.strip()
+    return None
+
+
 def _execute_step(item: dict, number, planner: dict, visible: bool,
                   depth: int, steps: list, context_lines: list):
     """Run one plan step, breaking it down again when the result is half/failed.
@@ -853,6 +901,37 @@ def _execute_step(item: dict, number, planner: dict, visible: bool,
     steps.append({"step": number, "thought": thought, "tool": tool_name,
                   "args": args, "result": result[:2000]})
     context_lines.append(f"Step {number}: {step_text} -> {result}")
+
+    # Post-write verification: a report must match the facts gathered
+    # from real sources. A weak model can write a confident but wrong
+    # report (React for a vanilla-JS repo) that passes every other check,
+    # so verify the file against the gathered facts and retry it when
+    # it contradicts them. A report step that wrote only a few characters
+    # is also incomplete: the model lost the content and wrote a fragment.
+    verify_note = None
+    if tool_name in ("write_file", "append_file") and result.startswith(
+            ("Wrote", "Appended")):
+        if "report" in step_text.lower():
+            try:
+                written = TOOLS["read_file"](args.get("path", ""))
+                if written and len(written.strip()) < 100:
+                    verify_note = (
+                        "the report file has only %d characters - the "
+                        "content was lost, not written"
+                        % len(written.strip()))
+            except Exception:  # noqa: BLE001 - a failed read is not proof
+                pass
+        if verify_note is None:
+            verify_note = _verify_written_file(
+                args.get("path", ""), "\n".join(context_lines), planner)
+        if verify_note:
+            context_lines.append(
+                f"Step {number} verification FAILED: the written file "
+                f"contradicts the gathered facts: {verify_note[:500]}")
+            result = (
+                "Could not be answered correctly: the written file "
+                "contradicts the gathered facts. " + verify_note[:500]
+            )
 
     lowered = result.lower()
     if any(word in lowered for word in
