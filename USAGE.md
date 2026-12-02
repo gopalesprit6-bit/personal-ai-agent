@@ -68,6 +68,7 @@ http://localhost:8001). The mode buttons are at the top.
   tell me which is the longest." It keeps working until the task is
   done or it is genuinely blocked, then it tells you exactly what it
   needs. Every tool action is logged in `logs/tool-actions.log`.
+  Agent mode only does exactly what you ask — it will not create, move, or delete files unless the task explicitly asks for it.
 - **Orchestrate** — all models together. Pick one of the two:
   - **Answer a question** — the question is split into pieces, each
     piece goes to the best-suited model, and you get one systematic
@@ -194,3 +195,28 @@ the agent folder on the other PC (next to `install.bat` /
 `install.sh`) **before** running the installer. The installer uses it
 as-is and never overwrites it. If there is no `.env`, the installer
 creates one from `.env.example` and you paste your keys into it.
+
+## 12. Research: search everywhere before answering
+
+Before answering a question or doing a task, the agent searches real
+sources instead of guessing. It does this on its own, in the
+Orchestrate mode and in the Agent mode's plan:
+
+- **Web search** — DuckDuckGo, then Bing if DuckDuckGo blocks the request.
+- **GitHub** — reads a public repo's README and file list, no token
+  needed. If you give it a website link, it traces the link to the
+  GitHub repo behind the website and reads that repo too — the website
+  itself may be wrong or outdated.
+- **Docker Hub** — searches images (name, pulls, stars).
+- **PyPI** — looks up a Python package (latest version, what it needs).
+- **npm** — looks up a Node package (latest version, description).
+- **Hugging Face** — searches AI models, most-downloaded first.
+- **Stack Overflow** — searches questions for an error or how-to.
+
+Use `research_all` (in the Agent mode, or as a tool) to search the web,
+GitHub, Docker Hub, Hugging Face, and Stack Overflow at once. The
+individual tools are `web_search`, `read_github_repo`,
+`find_github_link`, `search_docker_hub`, `search_pypi`, `search_npm`,
+`search_huggingface`, and `search_stackoverflow`. All of them are free
+and need no API key. If a source is unreachable, the agent says so
+instead of inventing an answer.

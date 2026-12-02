@@ -51,9 +51,16 @@ def _log(action: str, detail: str) -> None:
 
 
 def _safe_path(relative: str) -> Path:
-    """Resolve a workspace-relative path, refusing anything that escapes it."""
-    target = (WORKSPACE / relative).resolve()
-    if target != WORKSPACE and WORKSPACE not in target.parents:
+    """Resolve a workspace-relative path, refusing anything that escapes it.
+
+    WORKSPACE itself is resolved first: on Kali it is a symlink
+    (/home/kali/PersonalAIAgent/workspace -> /mnt/e/kali), so comparing
+    the unresolved link against a resolved target always (wrongly)
+    reported "escapes the workspace" and broke every file tool there.
+    """
+    base = WORKSPACE.resolve()
+    target = (base / relative).resolve()
+    if target != base and base not in target.parents:
         raise ValueError(f"Path escapes the workspace folder: {relative}")
     return target
 
@@ -232,6 +239,15 @@ TOOLS = {
     "browser_click": lambda selector: _browser("click", selector=selector),
     "browser_type": lambda selector, text: _browser("type_text", selector=selector, text=text),
     "browser_screenshot": lambda name="screenshot.png": _browser("screenshot", name=name),
+    "web_search": lambda query, max_results=5: _research("web_search", query=query, max_results=max_results),
+    "read_github_repo": lambda repo: _research("read_github_repo", repo=repo),
+    "find_github_link": lambda page_url: _research("find_github_link", page_url=page_url),
+    "search_docker_hub": lambda query, max_results=5: _research("search_docker_hub", query=query, max_results=max_results),
+    "search_pypi": lambda package: _research("search_pypi", package=package),
+    "search_npm": lambda package: _research("search_npm", package=package),
+    "search_huggingface": lambda query, max_results=5: _research("search_huggingface", query=query, max_results=max_results),
+    "search_stackoverflow": lambda query, max_results=5: _research("search_stackoverflow", query=query, max_results=max_results),
+    "research_all": lambda query: _research("research_all", query=query),
 }
 
 
@@ -258,7 +274,16 @@ def _browser(function: str, **kwargs):
     return getattr(browser_tools, function)(**kwargs)
 
 
-TOOL_HELP = """You have eleven tools. Reply with exactly one JSON object per step:
+def _research(function: str, **kwargs):
+    """Call a research tool (web search, GitHub, Docker, packages, models).
+    Imported lazily: research imports this module, so a top-level import
+    here would be circular."""
+    import research
+
+    return getattr(research, function)(**kwargs)
+
+
+TOOL_HELP = """You have twenty tools. Reply with exactly one JSON object per step:
 {"thought": "one short sentence", "tool": "<name>", "args": {...}}
 or, when you are done, {"thought": "...", "tool": "final", "args": {"answer": "your reply"}}.
 Tool names and their args:
@@ -273,6 +298,16 @@ Tool names and their args:
 - browser_click: {"selector": "text=Sign in"} (CSS selector or Playwright text= selector)
 - browser_type: {"selector": "input[name=q]", "text": "what to type"} (never into password fields)
 - browser_screenshot: {"name": "page.png"} (saved into the workspace folder)
+- web_search: {"query": "what to search for"} (searches the web, no key needed)
+- read_github_repo: {"repo": "owner/repo or a GitHub URL"} (reads a PUBLIC repo: README + file list)
+- find_github_link: {"page_url": "https://example.com"} (finds the GitHub repo linked from a website)
+- search_docker_hub: {"query": "image name"} (searches Docker Hub images)
+- search_pypi: {"package": "package name"} (looks up a Python package on PyPI)
+- search_npm: {"package": "package name"} (looks up a Node package on npm)
+- search_huggingface: {"query": "model name"} (searches Hugging Face models)
+- search_stackoverflow: {"query": "error or question"} (searches Stack Overflow)
+- research_all: {"query": "the topic"} (searches web + GitHub + Docker + Hugging Face + Stack Overflow at once)
 Never run destructive commands. Keep files inside the workspace folder.
+Research first: before answering a question or doing a task that mentions a website, project, repo, package, image, model, or error, search for it (web_search, read_github_repo, find_github_link, search_docker_hub, search_pypi, search_npm, search_huggingface, search_stackoverflow, or research_all) and use what you find. Do not guess when a real source exists. If a website link is given, trace it to its GitHub repo with find_github_link and read that repo too - the website may be wrong or outdated.
 Logins: to log in to a website, use vault_login with the site name - it only works for logins already saved in the vault. If no login is saved for that site, stop and tell the user to save it in the Saved Logins section. Never ask for, store, or type a password yourself, and never type into a password field.
 Visible terminal: use run_shell_visible (not run_shell) when the user asks to see the command run in the terminal, or when the task says "visible", "show me", or "on the terminal"."""

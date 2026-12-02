@@ -1,0 +1,352 @@
+"""Research tools: web search and GitHub repo reading (no API keys needed).
+
+The agent uses these to ground its answers in real sources instead of
+guessing: search the web for a topic, read a public GitHub repo (README +
+file list), and trace a website link back to its GitHub repo. Everything
+here uses only the Python standard library (urllib + re + json), so there
+is nothing extra to install and no paid search API is required.
+
+Public GitHub repos need no token. Private repos return a clear error
+instead of a guessed answer.
+"""
+
+import base64
+import html
+import json
+import re
+import urllib.error
+import urllib.parse
+import urllib.request
+
+from tools import _log
+
+_USER_AGENT = (
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/120.0 Safari/537.36"
+)
+_HTTP_TIMEOUT = 20
+_GITHUB_API = "https://api.github.com"
+
+
+def _fetch_text(url: str, accept: str = "*/*") -> str:
+    """Fetch a URL and return its text, or an empty string on failure."""
+    request = urllib.request.Request(
+        url, headers={"User-Agent": _USER_AGENT, "Accept": accept}
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=_HTTP_TIMEOUT) as response:
+            return response.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as error:
+        _log("research FETCH FAIL", f"{url} -> HTTP {error.code}")
+        return ""
+    except Exception as error:  # noqa: BLE001 - report any fetch failure plainly
+        _log("research FETCH FAIL", f"{url} -> {error}")
+        return ""
+
+
+def _fetch_json(url: str):
+    """Fetch a URL and parse it as JSON; returns None on failure."""
+    request = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": _USER_AGENT,
+            "Accept": "application/vnd.github+json",
+        },
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=_HTTP_TIMEOUT) as response:
+            return json.loads(response.read().decode("utf-8", errors="replace"))
+    except urllib.error.HTTPError as error:
+        _log("research JSON FAIL", f"{url} -> HTTP {error.code}")
+        return None
+    except Exception as error:  # noqa: BLE001 - report any fetch failure plainly
+        _log("research JSON FAIL", f"{url} -> {error}")
+        return None
+
+
+def web_search(query: str, max_results: int = 5) -> str:
+    """Search the web (free, no key) and return top results.
+
+    Tries DuckDuckGo HTML, then DuckDuckGo Lite, then Bing HTML, and
+    returns the first source that yields results. Each result is one
+    line: title - URL, plus a snippet when present. Datacenter IPs are
+    sometimes bot-checked by DuckDuckGo; Bing is the fallback for that.
+    """
+    encoded = urllib.parse.quote_plus(query)
+    sources = (
+        (
+            f"https://html.duckduckgo.com/html/?q={encoded}",
+            re.compile(
+                r'class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>'
+                r".{0,600}?class=\"result__snippet\"[^>]*>(.*?)</a>",
+                re.DOTALL,
+            ),
+        ),
+        (
+            f"https://lite.duckduckgo.com/lite/?q={encoded}",
+            re.compile(
+                r'class="result-link"[^>]*href="([^"]+)"[^>]*>(.*?)</a>',
+                re.DOTALL,
+            ),
+        ),
+        (
+            f"https://www.bing.com/search?q={encoded}",
+            re.compile(
+                r'<h2><a[^>]*href="([^"]+)"[^>]*>(.*?)</a></h2>',
+                re.DOTALL,
+            ),
+        ),
+    )
+    for endpoint, pattern in sources:
+        page = _fetch_text(endpoint, accept="text/html")
+        if not page:
+            continue
+        found = pattern.findall(page)
+        if not found:
+            continue
+        lines = [f"Web search results for {query!r}:"]
+        for item in found[:max_results]:
+            href = item[0]
+            title = html.unescape(re.sub(r"<[^>]+>", "", item[1])).strip()
+            snippet = ""
+            if len(item) > 2:
+                snippet = html.unescape(
+                    re.sub(r"<[^>]+>", "", item[2])
+                ).strip()
+            url = urllib.parse.unquote(href)
+            lines.append(f"- {title} — {url}")
+            if snippet:
+                lines.append(f"  {snippet}")
+        _log("web_search", f"{query!r} -> {min(len(found), max_results)} results")
+        return "\n".join(lines)
+    return (
+        f"Web search for {query!r} returned no results "
+        "(all search sources were unreachable or blocked)."
+    )
+
+
+def _parse_repo(repo: str):
+    """Turn a repo URL or 'owner/repo' slug into (owner, repo), or None."""
+    repo = repo.strip()
+    match = re.search(
+        r"github\.com/([^/\s?#]+)/([^/\s?#.]+)", repo, flags=re.IGNORECASE
+    )
+    if match:
+        return match.group(1), match.group(2)
+    match = re.fullmatch(r"([^/\s]+)/([^/\s]+)", repo)
+    if match:
+        return match.group(1), match.group(2)
+    return None
+
+
+def read_github_repo(repo: str, max_files: int = 20) -> str:
+    """Read a PUBLIC GitHub repo: its README plus its top-level file list.
+
+    Takes a repo URL (https://github.com/owner/repo) or an owner/repo slug.
+    Uses the public GitHub API with no token. Private or missing repos
+    return a clear error instead of a guessed answer.
+    """
+    parsed = _parse_repo(repo)
+    if parsed is None:
+        return (
+            f"Could not understand the repo {repo!r}. "
+            "Give a GitHub URL or an owner/repo slug."
+        )
+    owner, name = parsed
+    base = f"{_GITHUB_API}/repos/{owner}/{name}"
+    info = _fetch_json(base)
+    if info is None:
+        return (
+            f"Could not read the GitHub repo {owner}/{name}: it may be "
+            "private, missing, or GitHub is unreachable. Do not guess."
+        )
+    lines = [
+        f"GitHub repo: {owner}/{name}",
+        f"Description: {info.get('description') or '(none)'}",
+        f"Stars: {info.get('stargazers_count')}, Language: "
+        f"{info.get('language') or '(none)'}, "
+        f"Default branch: {info.get('default_branch')}",
+        f"Homepage: {info.get('homepage') or '(none)'}",
+    ]
+    readme = _fetch_json(f"{base}/readme")
+    if readme and readme.get("content"):
+        try:
+            text = base64.b64decode(readme["content"]).decode(
+                "utf-8", errors="replace"
+            )
+        except Exception:  # noqa: BLE001 - a bad README is not fatal
+            text = ""
+        if text:
+            lines.append("README (first 4000 characters):")
+            lines.append(text[:4000])
+    contents = _fetch_json(f"{base}/contents")
+    if isinstance(contents, list) and contents:
+        names = [item.get("name", "") for item in contents[:max_files]]
+        lines.append("Top-level files: " + ", ".join(names))
+    _log("read_github_repo", f"{owner}/{name}")
+    return "\n".join(lines)
+
+
+def find_github_link(page_url: str) -> str:
+    """Fetch a web page and return the first github.com repo link in it.
+
+    Looks at hrefs (footer, "Source", "GitHub" buttons) and returns the
+    repo URL, or a clear "none found" message. Use it to trace a website
+    back to the repo that built it.
+    """
+    page = _fetch_text(page_url, accept="text/html")
+    if not page:
+        return f"Could not fetch {page_url} to look for a GitHub link."
+    links = re.findall(
+        r'href="(https?://github\.com/[^"\s?#]+/[^"\s?#]+)',
+        page,
+        flags=re.IGNORECASE,
+    )
+    # Prefer a repo link (owner/repo); skip profile-only and issue links.
+    for link in links:
+        path = urllib.parse.urlparse(link).path.strip("/").split("/")
+        if len(path) == 2 and path[0] not in ("settings", "orgs", "search"):
+            clean = f"https://github.com/{path[0]}/{path[1]}"
+            _log("find_github_link", f"{page_url} -> {clean}")
+            return f"GitHub repo linked from {page_url}: {clean}"
+    if links:
+        return (
+            f"Found GitHub links on {page_url} but none looked like a repo "
+            f"(first: {links[0]})."
+        )
+    return f"No GitHub link found on {page_url}."
+
+
+# ---------------------------------------------------------------------------
+# More sources: Docker Hub, PyPI, npm, Hugging Face, Stack Overflow.
+# All are public, no-key APIs. The agent searches them on its own so it
+# does not have to guess about packages, images, models, or errors.
+# ---------------------------------------------------------------------------
+
+_DOCKER_API = "https://hub.docker.com/v2"
+_PYPI_API = "https://pypi.org/pypi"
+_NPM_API = "https://registry.npmjs.org"
+_HF_API = "https://huggingface.co/api"
+_SO_API = "https://api.stackexchange.com/2.3"
+
+
+def search_docker_hub(query: str, max_results: int = 5) -> str:
+    """Search Docker Hub for images matching the query (public, no key)."""
+    url = (
+        f"{_DOCKER_API}/search/repositories/?"
+        f"query={urllib.parse.quote_plus(query)}&page_size={max_results}"
+    )
+    data = _fetch_json(url)
+    if not data or not data.get("results"):
+        return f"No Docker Hub images found for {query!r}."
+    lines = [f"Docker Hub images for {query!r}:"]
+    for item in data["results"][:max_results]:
+        name = item.get("repo_name", "")
+        desc = (item.get("short_description") or "").strip()
+        pulls = item.get("pull_count", 0)
+        stars = item.get("star_count", 0)
+        official = "official" if item.get("is_official") else "community"
+        lines.append(f"- {name} ({official}, {stars} stars, {pulls} pulls)")
+        if desc:
+            lines.append(f"  {desc}")
+    _log("search_docker_hub", f"{query!r} -> {len(data['results'])} images")
+    return "\n".join(lines)
+
+
+def search_pypi(package: str) -> str:
+    """Look up a Python package on PyPI (public, no key)."""
+    url = f"{_PYPI_API}/{urllib.parse.quote(package)}/json"
+    data = _fetch_json(url)
+    if not data or "info" not in data:
+        return f"No PyPI package found named {package!r}."
+    info = data["info"]
+    lines = [
+        f"PyPI package: {info.get('name')}",
+        f"Version: {info.get('version')}",
+        f"Summary: {info.get('summary') or '(none)'}",
+        f"Requires Python: {info.get('requires_python') or '(any)'}",
+        f"Homepage: {info.get('home_page') or info.get('project_url') or '(none)'}",
+    ]
+    _log("search_pypi", package)
+    return "\n".join(lines)
+
+
+def search_npm(package: str) -> str:
+    """Look up a Node package on npm (public, no key)."""
+    url = f"{_NPM_API}/{urllib.parse.quote(package)}"
+    data = _fetch_json(url)
+    if not data or "name" not in data:
+        return f"No npm package found named {package!r}."
+    latest = (data.get("dist-tags") or {}).get("latest", "")
+    version_info = (data.get("versions") or {}).get(latest, {})
+    lines = [
+        f"npm package: {data.get('name')}",
+        f"Latest version: {latest}",
+        f"Description: {version_info.get('description') or '(none)'}",
+        f"Homepage: {(version_info.get('homepage') or '') or '(none)'}",
+    ]
+    _log("search_npm", package)
+    return "\n".join(lines)
+
+
+def search_huggingface(query: str, max_results: int = 5) -> str:
+    """Search Hugging Face for models matching the query (public, no key)."""
+    url = (
+        f"{_HF_API}/models?search={urllib.parse.quote_plus(query)}"
+        f"&limit={max_results}&sort=downloads&direction=-1"
+    )
+    data = _fetch_json(url)
+    if not data:
+        return f"No Hugging Face models found for {query!r}."
+    lines = [f"Hugging Face models for {query!r}:"]
+    for item in data[:max_results]:
+        model_id = item.get("id", "")
+        downloads = item.get("downloads", 0)
+        likes = item.get("likes", 0)
+        pipeline = (item.get("pipeline_tag") or "") or "model"
+        lines.append(f"- {model_id} ({pipeline}, {downloads} downloads, {likes} likes)")
+    _log("search_huggingface", f"{query!r} -> {len(data)} models")
+    return "\n".join(lines)
+
+
+def search_stackoverflow(query: str, max_results: int = 5) -> str:
+    """Search Stack Overflow for questions matching the query (public, no key)."""
+    url = (
+        f"{_SO_API}/search/advanced?order=desc&sort=relevance"
+        f"&q={urllib.parse.quote_plus(query)}&site=stackoverflow"
+        f"&pagesize={max_results}"
+    )
+    data = _fetch_json(url)
+    if not data or not data.get("items"):
+        return f"No Stack Overflow questions found for {query!r}."
+    lines = [f"Stack Overflow questions for {query!r}:"]
+    for item in data["items"][:max_results]:
+        title = html.unescape(item.get("title", ""))
+        link = item.get("link", "")
+        answered = "answered" if item.get("is_answered") else "unanswered"
+        score = item.get("score", 0)
+        lines.append(f"- {title} ({answered}, score {score}) — {link}")
+    _log("search_stackoverflow", f"{query!r} -> {len(data['items'])} questions")
+    return "\n".join(lines)
+
+
+def research_all(query: str) -> str:
+    """Search EVERYWHERE at once and combine the findings.
+
+    Runs web search + GitHub repo read (when the query looks like a repo)
+    + Docker Hub + PyPI + npm + Hugging Face + Stack Overflow, and returns
+    all the findings in one block. Any source that fails is skipped
+    quietly; a source that returns nothing says so in one line.
+    """
+    parts = []
+    parts.append(web_search(query, max_results=3))
+    if _parse_repo(query) is not None or "github" in query.lower():
+        parts.append(read_github_repo(query))
+    parts.append(search_docker_hub(query, max_results=3))
+    parts.append(search_huggingface(query, max_results=3))
+    parts.append(search_stackoverflow(query, max_results=3))
+    # PyPI / npm only make sense for a single package name, not a sentence.
+    if re.fullmatch(r"[A-Za-z0-9_.\-]+", query.strip()):
+        parts.append(search_pypi(query.strip()))
+        parts.append(search_npm(query.strip()))
+    return "\n\n".join(parts)

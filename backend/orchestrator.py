@@ -81,6 +81,25 @@ def _os_note() -> str:
             "here), e.g. sudo apt-get install -y <tool>; plain apt "
             "without sudo will fail with a permission error.")
 
+# Research first: before answering or doing a task that mentions a website,
+# project, repo, package, image, model, or error, search real sources
+# (web, GitHub, Docker Hub, PyPI, npm, Hugging Face, Stack Overflow)
+# instead of guessing. A website link is traced to its GitHub repo and
+# that repo is read too - the website may be wrong or outdated.
+RESEARCH_NOTE = (
+    "Research first: if the task or question mentions a website, project, "
+    "repo, package, Docker image, AI model, or an error, search real "
+    "sources before answering or acting - do not guess when a real source "
+    "exists. Use research_all for a broad search, or the specific tool: "
+    "web_search for the web, read_github_repo for a public repo, "
+    "find_github_link to trace a website link to its GitHub repo (and "
+    "then read that repo - the website may be wrong or outdated), "
+    "search_docker_hub for Docker images, search_pypi for a Python "
+    "package, search_npm for a Node package, search_huggingface for an "
+    "AI model, search_stackoverflow for an error or how-to question. "
+    "Pass what you found into the answer or the plan."
+)
+
 # How many pieces a question is split into (2-6), and how many plan steps
 # a task is broken into at most.
 MAX_PIECES = 6
@@ -119,6 +138,9 @@ Each step is one JSON object with these keys:
   "tool": one of run_shell, run_shell_visible, vault_login, read_file,
           write_file, list_dir, browser_open,
           browser_read, browser_click, browser_type, browser_screenshot,
+          web_search, read_github_repo, find_github_link, search_docker_hub,
+          search_pypi, search_npm, search_huggingface, search_stackoverflow,
+          research_all,
           or "decide" when the exact tool call needs a model to decide it
           at run time (for example when the next command depends on the
           previous step's output),
@@ -135,7 +157,17 @@ Use EXACTLY these argument names (a wrong name makes the call fail):
   - browser_click: {"selector": "text=Sign in"}
   - browser_type: {"selector": "input[name=q]", "text": "what to type"}
   - browser_screenshot: {"name": "page.png"}
+  - web_search: {"query": "what to search for"}
+  - read_github_repo: {"repo": "owner/repo or a GitHub URL"}
+  - find_github_link: {"page_url": "https://example.com"}
+  - search_docker_hub: {"query": "image name"}
+  - search_pypi: {"package": "package name"}
+  - search_npm: {"package": "package name"}
+  - search_huggingface: {"query": "model name"}
+  - search_stackoverflow: {"query": "error or question"}
+  - research_all: {"query": "the topic"}
 Reply with ONLY a JSON array of such objects, nothing else.
+Research first: if the task mentions a website, project, repo, package, Docker image, AI model, or an error, make the FIRST step a research step (research_all, or the specific tool) and use what it finds in the later steps. Do not guess when a real source exists. If a website link is given, trace it to its GitHub repo with find_github_link and read that repo too.
 Never plan a step that asks for, stores, or types a password. If the task
 needs a login, use vault_login with the site name - it only works for
 logins already saved in the vault. If no login is saved for that site, put
@@ -367,7 +399,8 @@ def _decompose(question: str, decomposer: dict) -> list[str]:
         reply, _ = _call(
             decomposer,
             [{"role": "user",
-              "content": DECOMPOSE_PROMPT + "\n\nQuestion: " + question}],
+              "content": RESEARCH_NOTE + "\n\n" + DECOMPOSE_PROMPT
+              + "\n\nQuestion: " + question}],
             "chat",
         )
         pieces = _parse_json_array(reply)
@@ -493,8 +526,50 @@ def _answer_piece(piece: str, decomposer: dict, depth: int = 0) -> dict:
             "complete": False, "tried": tried, "depth": depth}
 
 
+def _needs_research(question: str) -> bool:
+    """True when a question needs live sources instead of model knowledge.
+
+    Triggers: a URL, or words that mean "current/external facts" (latest,
+    version, release, download, install, error, GitHub, Docker, PyPI,
+    npm, model). Simple general questions (e.g. "what is 2+2") skip
+    research so they stay fast.
+    """
+    text = question.lower()
+    if "http://" in text or "https://" in text or "www." in text:
+        return True
+    triggers = (
+        "latest", "current", "newest", "version", "release", "download",
+        "install", "error", "github", "docker", "pypi", "npm", "model",
+        "upgrade", "update", "price", "news",
+    )
+    return any(word in text for word in triggers)
+
+
+def _research_context(question: str) -> str:
+    """Run research_all and return its findings as a context block.
+
+    Returns an empty string when research is not needed or fails, so the
+    caller can just proceed without it.
+    """
+    if not _needs_research(question):
+        return ""
+    try:
+        import research
+
+        findings = research.research_all(question)
+    except Exception as error:  # noqa: BLE001 - research must never break answering
+        _log("research_all FAIL", str(error))
+        return ""
+    if not findings or "no results" in findings.lower():
+        return ""
+    return (
+        "\n\nLIVE RESEARCH (use these facts; they are fresher than your "
+        "training data — prefer them over anything you remember):\n" + findings
+    )
+
+
 def answer(question: str) -> dict:
-    """Answer flow: decompose -> route each piece -> synthesise one answer."""
+    """Answer flow: research -> decompose -> route each piece -> synthesise one answer."""
     decomposer = _pick("chat", prefer_hosted=True) or _pick("chat")
     if decomposer is None:
         return {
@@ -504,7 +579,8 @@ def answer(question: str) -> dict:
             "parts": [],
         }
 
-    pieces = _decompose(question, decomposer)
+    research_context = _research_context(question)
+    pieces = _decompose(question + research_context, decomposer)
 
     # Each piece goes through the quality gate: a half/failed answer is
     # broken down again and retried (see _answer_piece) instead of being
@@ -525,6 +601,7 @@ def answer(question: str) -> dict:
                 {"role": "system", "content": PLAIN_TEXT_ONLY},
                 {"role": "user",
                  "content": SYNTHESISE_PROMPT + "\n\nOriginal question: " + question
+                            + research_context
                             + "\n\n" + merged}],
             "chat",
         )
