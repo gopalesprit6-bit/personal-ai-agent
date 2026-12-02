@@ -6,6 +6,7 @@ Nothing here ever touches files outside the workspace folder.
 """
 
 import os
+import re
 import subprocess
 from datetime import datetime
 from pathlib import Path
@@ -197,14 +198,100 @@ def read_file(path: str) -> str:
         return f"Could not read the file: {error}"
 
 
+def _is_placeholder(content: str) -> bool:
+    """Is this content a placeholder instead of real text?
+
+    A model that lost the report in its context writes a template marker
+    ({{report}}, <Report content...>, "content will be generated...").
+    That is not a report. Refusing it makes the orchestrator retry with
+    the real content instead of leaving a 10-char file behind.
+    """
+    stripped = content.strip()
+    if not stripped:
+        return False  # empty is handled by the empty-write guard
+    if re.fullmatch(r"\{\{[^}]*\}\}", stripped):
+        return True
+    if re.fullmatch(r"<[^>]{0,120}>", stripped):
+        return True
+    lowered = stripped.lower()
+    for phrase in (
+        "will be generated",
+        "generated from previous steps",
+        "content to be added",
+        "to be filled",
+        "placeholder",
+        "[todo]",
+        "[insert",
+    ):
+        if phrase in lowered:
+            return True
+    return False
+
+
 def write_file(path: str, content: str) -> str:
-    """Write (or overwrite) a file in the workspace, creating folders as needed."""
+    """Write (or overwrite) a file in the workspace, creating folders as needed.
+
+    Guards: (1) an empty write never destroys existing content; (2) a
+    tiny write never overwrites a much larger file; (3) a placeholder
+    ({{report}}, <...>, "will be generated...") is never written at all.
+    All three are how a report got wiped or left as a 10-char marker: a
+    retry step that lost the content wrote an empty file, a later step
+    wrote a 61-char placeholder over a 1916-char report, and a plan step
+    wrote the literal text {{report}}. A write that would destroy or fake
+    the content must fail loudly instead. The error message names the
+    failure so the orchestrator's quality gate treats it as incomplete
+    and retries with real content. Use append_file to ADD to a file;
+    write_file replaces the whole file.
+    """
     try:
         target = _safe_path(path)
         target.parent.mkdir(parents=True, exist_ok=True)
+        if _is_placeholder(content):
+            return (
+                f"Could not write the file: the content for {path} is a "
+                f"placeholder, not the real content. Write the actual "
+                f"text you gathered, not a template marker."
+            )
+        if target.exists() and target.stat().st_size > 0:
+            existing = target.stat().st_size
+            if not content.strip():
+                return (
+                    f"Could not write the file: refusing to overwrite "
+                    f"{path} ({existing} characters) with empty "
+                    f"content. Write the full content again."
+                )
+            if existing > 500 and len(content) < existing // 4:
+                return (
+                    f"Could not write the file: refusing to overwrite "
+                    f"{path} ({existing} characters) with only "
+                    f"{len(content)} characters - that looks like a "
+                    f"placeholder, not the full content. Write the full "
+                    f"content again, or use append_file to add to it."
+                )
         target.write_text(content, encoding="utf-8")
         _log("write_file", f"{path} ({len(content)} characters)")
         return f"Wrote {len(content)} characters to {path}."
+    except ValueError as error:
+        return str(error)
+    except Exception as error:  # noqa: BLE001 - report any write failure plainly
+        return f"Could not write the file: {error}"
+
+
+def append_file(path: str, content: str) -> str:
+    """Append content to a file in the workspace (creates it if missing).
+
+    Use this to ADD a section to a report instead of calling write_file
+    again: write_file replaces the whole file, so a second write_file
+    would destroy the first section.
+    """
+    try:
+        target = _safe_path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("a", encoding="utf-8") as handle:
+            handle.write(content)
+        size = target.stat().st_size
+        _log("append_file", f"{path} (+{len(content)} characters, now {size})")
+        return f"Appended {len(content)} characters to {path} (now {size} total)."
     except ValueError as error:
         return str(error)
     except Exception as error:  # noqa: BLE001 - report any write failure plainly
@@ -233,6 +320,7 @@ TOOLS = {
     "vault_login": lambda site: _vault_login(site),
     "read_file": read_file,
     "write_file": write_file,
+    "append_file": append_file,
     "list_dir": list_dir,
     "browser_open": lambda url: _browser("open_url", url=url),
     "browser_read": lambda: _browser("read_page"),
@@ -285,7 +373,7 @@ def _research(function: str, **kwargs):
     return getattr(research, function)(**kwargs)
 
 
-TOOL_HELP = """You have twenty-two tools. Reply with exactly one JSON object per step:
+TOOL_HELP = """You have twenty-three tools. Reply with exactly one JSON object per step:
 {"thought": "one short sentence", "tool": "<name>", "args": {...}}
 or, when you are done, {"thought": "...", "tool": "final", "args": {"answer": "your reply"}}.
 Tool names and their args:
@@ -293,7 +381,8 @@ Tool names and their args:
 - run_shell_visible: {"command": "the shell command"} (runs in a REAL visible terminal window the user can watch, and returns the same output)
 - vault_login: {"site": "the saved login name"} (logs in with a credential saved in the vault - the ONLY way to log in)
 - read_file: {"path": "relative/path.txt"}
-- write_file: {"path": "relative/path.txt", "content": "file contents"}
+- write_file: {"path": "relative/path.txt", "content": "file contents"} (REPLACES the whole file - write the FULL content in one call)
+- append_file: {"path": "relative/path.txt", "content": "more contents"} (ADDS to the end of a file - use this to add a section to a report you already wrote, never write_file again for that)
 - list_dir: {"path": "relative/folder"} ("." for the workspace itself)
 - browser_open: {"url": "https://example.com"}
 - browser_read: {} (returns the text of the current page)
@@ -312,6 +401,7 @@ Tool names and their args:
 - search_stackoverflow: {"query": "error or question"} (searches Stack Overflow)
 - research_all: {"query": "the topic"} (searches web + GitHub + Docker + Hugging Face + Stack Overflow at once)
 Never run destructive commands. Keep files inside the workspace folder.
+Writing files: write_file REPLACES the whole file, so write the FULL report in ONE write_file call. To add another section later, use append_file - a second write_file would destroy what you already wrote. Never write a placeholder (like "content will be generated" or "<Report content...>") - always write the real content you gathered. If a write is refused because it would destroy a larger file, read the file first, then write the full content again.
 Research first: before answering a question or doing a task that mentions a website, project, repo, package, image, model, or error, search for it (web_search, read_github_repo, find_github_link, list_github_repos, search_github_repos, search_docker_hub, search_pypi, search_npm, search_huggingface, search_stackoverflow, or research_all) and use what you find. Do not guess when a real source exists. If a website link is given, trace it to its GitHub repo with find_github_link and read that repo too - the website may be wrong or outdated. If the site links only to a GitHub profile, use list_github_repos on that username and pick the repo whose name, description or homepage matches the site. If the site has no GitHub link at all, use search_github_repos with the project/site name and distinctive words from the site. Your own workspace folder is NEVER the project repo: if you cannot find the repo, say so plainly and list what you tried, instead of reading your own workspace files as if they were the project.
 Logins: to log in to a website, use vault_login with the site name - it only works for logins already saved in the vault. If no login is saved for that site, stop and tell the user to save it in the Saved Logins section. Never ask for, store, or type a password yourself, and never type into a password field.
 Visible terminal: use run_shell_visible (not run_shell) when the user asks to see the command run in the terminal, or when the task says "visible", "show me", or "on the terminal"."""

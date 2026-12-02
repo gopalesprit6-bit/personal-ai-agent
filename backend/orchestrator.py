@@ -320,6 +320,13 @@ _REFUSAL_PHRASES = (
     "i'm not able", "cannot help", "can't help", "unable to help",
     "as an ai", "as a language model", "i don't have access",
     "i do not have access",
+    # A model that says it does not know, apologises, or hedges is refusing
+    # the piece, not answering it. Catching these is what makes the
+    # break-it-down-again rule fire, so a weak model's refusal becomes
+    # smaller pieces the free models can actually answer.
+    "i don't know", "i do not know", "i'm sorry", "i am sorry",
+    "i apologize", "i'm afraid", "i am afraid", "cannot provide",
+    "can't provide", "i'm not sure", "i am not sure",
 )
 # Markers the tools/orchestrator itself put in a failed result. "No such
 # file" and "Not a folder" are deliberately NOT here: they are real,
