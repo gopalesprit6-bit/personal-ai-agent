@@ -323,6 +323,71 @@
       "display_name": "GPT-OSS 120B (Groq, free)",
       "id": "openai/gpt-oss-120b",
       "provider": "openai-compatible"
+    },
+    {
+      "api_key_env": "OPENROUTER_API_KEY",
+      "base_url": "https://openrouter.ai/api/v1",
+      "capabilities": [
+        "chat",
+        "code"
+      ],
+      "display_name": "Gemma 4 26B (OpenRouter, free)",
+      "id": "google/gemma-4-26b-a4b-it:free",
+      "provider": "openai-compatible"
+    },
+    {
+      "api_key_env": "OPENROUTER_API_KEY",
+      "base_url": "https://openrouter.ai/api/v1",
+      "capabilities": [
+        "chat",
+        "code"
+      ],
+      "display_name": "Gemma 4 31B (OpenRouter, free)",
+      "id": "google/gemma-4-31b-it:free",
+      "provider": "openai-compatible"
+    },
+    {
+      "api_key_env": "OPENROUTER_API_KEY",
+      "base_url": "https://openrouter.ai/api/v1",
+      "capabilities": [
+        "chat",
+        "code"
+      ],
+      "display_name": "Nemotron 3 Ultra 550B (OpenRouter, free)",
+      "id": "nvidia/nemotron-3-ultra-550b-a55b:free",
+      "provider": "openai-compatible"
+    },
+    {
+      "api_key_env": "OPENROUTER_API_KEY",
+      "base_url": "https://openrouter.ai/api/v1",
+      "capabilities": [
+        "chat",
+        "code"
+      ],
+      "display_name": "Nemotron 3 Nano Reasoning (OpenRouter, free)",
+      "id": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+      "provider": "openai-compatible"
+    },
+    {
+      "api_key_env": "OPENROUTER_API_KEY",
+      "base_url": "https://openrouter.ai/api/v1",
+      "capabilities": [
+        "chat"
+      ],
+      "display_name": "Ernie 5.5 Flash (OpenRouter, free)",
+      "id": "baidu/ernie-5.5-flash-preview:free",
+      "provider": "openai-compatible"
+    },
+    {
+      "api_key_env": "OPENROUTER_API_KEY",
+      "base_url": "https://openrouter.ai/api/v1",
+      "capabilities": [
+        "chat",
+        "code"
+      ],
+      "display_name": "OpenRouter Free (auto-router)",
+      "id": "openrouter/free",
+      "provider": "openai-compatible"
     }
   ]
 }
