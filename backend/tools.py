@@ -64,7 +64,10 @@ def _safe_path(relative: str) -> Path:
 # killing it after 30 seconds. This is how the agent installs a missing
 # tool and waits for it: the download is never cut off mid-way.
 LONG_OP_MARKERS = (
-    "apt-get install", "apt-get update", "apt install", "apt update",
+    "apt-get install", "apt-get update", "apt-get upgrade",
+    "apt-get dist-upgrade", "apt-get full-upgrade",
+    "apt install", "apt update", "apt upgrade",
+    "apt dist-upgrade", "apt full-upgrade",
     "pip install", "pip3 install", "pip download",
     "curl -o", "curl -O", "curl --output", "wget ",
     "git clone", "git pull", "git fetch",
