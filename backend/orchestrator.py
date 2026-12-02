@@ -93,11 +93,17 @@ RESEARCH_NOTE = (
     "exists. Use research_all for a broad search, or the specific tool: "
     "web_search for the web, read_github_repo for a public repo, "
     "find_github_link to trace a website link to its GitHub repo (and "
-    "then read that repo - the website may be wrong or outdated), "
+    "then read that repo - the website may be wrong or outdated; if the "
+    "site links only to a GitHub profile, use list_github_repos on that "
+    "username and pick the repo matching the site), search_github_repos "
+    "to search GitHub when a site has no GitHub link at all, "
     "search_docker_hub for Docker images, search_pypi for a Python "
     "package, search_npm for a Node package, search_huggingface for an "
     "AI model, search_stackoverflow for an error or how-to question. "
-    "Pass what you found into the answer or the plan."
+    "Pass what you found into the answer or the plan. Your own workspace "
+    "folder is NEVER the project repo: if you cannot find the repo, say "
+    "so plainly and list what you tried, instead of reading your own "
+    "workspace files as if they were the project."
 )
 
 # How many pieces a question is split into (2-6), and how many plan steps
@@ -138,7 +144,8 @@ Each step is one JSON object with these keys:
   "tool": one of run_shell, run_shell_visible, vault_login, read_file,
           write_file, list_dir, browser_open,
           browser_read, browser_click, browser_type, browser_screenshot,
-          web_search, read_github_repo, find_github_link, search_docker_hub,
+          web_search, read_github_repo, find_github_link,
+          list_github_repos, search_github_repos, search_docker_hub,
           search_pypi, search_npm, search_huggingface, search_stackoverflow,
           research_all,
           or "decide" when the exact tool call needs a model to decide it
@@ -160,6 +167,8 @@ Use EXACTLY these argument names (a wrong name makes the call fail):
   - web_search: {"query": "what to search for"}
   - read_github_repo: {"repo": "owner/repo or a GitHub URL"}
   - find_github_link: {"page_url": "https://example.com"}
+  - list_github_repos: {"username": "github-username"}
+  - search_github_repos: {"query": "project keywords"}
   - search_docker_hub: {"query": "image name"}
   - search_pypi: {"package": "package name"}
   - search_npm: {"package": "package name"}
@@ -167,7 +176,7 @@ Use EXACTLY these argument names (a wrong name makes the call fail):
   - search_stackoverflow: {"query": "error or question"}
   - research_all: {"query": "the topic"}
 Reply with ONLY a JSON array of such objects, nothing else.
-Research first: if the task mentions a website, project, repo, package, Docker image, AI model, or an error, make the FIRST step a research step (research_all, or the specific tool) and use what it finds in the later steps. Do not guess when a real source exists. If a website link is given, trace it to its GitHub repo with find_github_link and read that repo too.
+Research first: if the task mentions a website, project, repo, package, Docker image, AI model, or an error, make the FIRST step a research step (research_all, or the specific tool) and use what it finds in the later steps. Do not guess when a real source exists. If a website link is given, trace it to its GitHub repo with find_github_link and read that repo too. If the site links only to a GitHub profile, list that user's repos with list_github_repos and pick the repo matching the site; if the site has no GitHub link at all, search GitHub with search_github_repos. Your own workspace folder is NEVER the project repo: if you cannot find the repo, say so plainly and list what you tried, instead of reading your own workspace files as if they were the project.
 Never plan a step that asks for, stores, or types a password. If the task
 needs a login, use vault_login with the site name - it only works for
 logins already saved in the vault. If no login is saved for that site, put
@@ -611,15 +620,62 @@ def answer(question: str) -> dict:
     return {"answer": final, "model": used_id, "parts": parts}
 
 
+def _url_research_context(task: str) -> str:
+    """Trace URLs in a task to their GitHub repos, in Python, before planning.
+
+    The planner model often picks a generic web_search instead of
+    find_github_link, so a website -> repo trace gets lost. Doing the trace
+    here guarantees the plan sees the repo (or the profile + repo list)
+    and can plan read_github_repo steps from it. Returns "" when the task
+    has no URL or the trace finds nothing.
+    """
+    urls = re.findall(r"https?://[^\s\"'<>]+", task)
+    if not urls:
+        return ""
+    try:
+        import research
+    except Exception:  # noqa: BLE001 - research must never break planning
+        return ""
+    blocks = []
+    for url in urls:
+        clean = url.rstrip(".,);]")
+        if "github.com" in clean.lower():
+            continue
+        try:
+            found = research.find_github_link(clean)
+        except Exception:  # noqa: BLE001 - one bad URL must not stop the rest
+            continue
+        if not found or "No GitHub link found" in found:
+            continue
+        blocks.append(found)
+        # If a concrete repo was found, read it too so the plan has the
+        # README + file list up front.
+        repo = research._parse_repo(found)
+        if repo is not None:
+            try:
+                blocks.append(research.read_github_repo(
+                    f"{repo[0]}/{repo[1]}"))
+            except Exception:  # noqa: BLE001 - a failed repo read is not fatal
+                pass
+    if not blocks:
+        return ""
+    return (
+        "\n\nLIVE GITHUB TRACE (done before planning — use these facts, "
+        "do not re-search for the repo, and read the repo named here):\n"
+        + "\n\n".join(blocks)
+    )
+
+
 def _plan(task: str, planner: dict) -> list[dict]:
     """Break a task into an ordered plan (model first, one-step fallback)."""
+    task_with_trace = task + _url_research_context(task)
     try:
         reply, _ = _call(
             planner,
             _memory_messages() + [
                 {"role": "user",
                  "content": PLAN_PROMPT + "\n" + _os_note()
-                            + "\n\nTask: " + task}],
+                            + "\n\nTask: " + task_with_trace}],
             "chat",
         )
         plan = _parse_json_array(reply)

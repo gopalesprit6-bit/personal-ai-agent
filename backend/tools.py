@@ -242,6 +242,8 @@ TOOLS = {
     "web_search": lambda query, max_results=5: _research("web_search", query=query, max_results=max_results),
     "read_github_repo": lambda repo: _research("read_github_repo", repo=repo),
     "find_github_link": lambda page_url: _research("find_github_link", page_url=page_url),
+    "list_github_repos": lambda username: _research("list_github_repos", username=username),
+    "search_github_repos": lambda query, max_results=5: _research("search_github_repos", query=query, max_results=max_results),
     "search_docker_hub": lambda query, max_results=5: _research("search_docker_hub", query=query, max_results=max_results),
     "search_pypi": lambda package: _research("search_pypi", package=package),
     "search_npm": lambda package: _research("search_npm", package=package),
@@ -283,7 +285,7 @@ def _research(function: str, **kwargs):
     return getattr(research, function)(**kwargs)
 
 
-TOOL_HELP = """You have twenty tools. Reply with exactly one JSON object per step:
+TOOL_HELP = """You have twenty-two tools. Reply with exactly one JSON object per step:
 {"thought": "one short sentence", "tool": "<name>", "args": {...}}
 or, when you are done, {"thought": "...", "tool": "final", "args": {"answer": "your reply"}}.
 Tool names and their args:
@@ -300,7 +302,9 @@ Tool names and their args:
 - browser_screenshot: {"name": "page.png"} (saved into the workspace folder)
 - web_search: {"query": "what to search for"} (searches the web, no key needed)
 - read_github_repo: {"repo": "owner/repo or a GitHub URL"} (reads a PUBLIC repo: README + file list)
-- find_github_link: {"page_url": "https://example.com"} (finds the GitHub repo linked from a website)
+- find_github_link: {"page_url": "https://example.com"} (finds the GitHub repo linked from a website; if the site links only to a GitHub profile, it lists that user's public repos so you can pick the project repo)
+- list_github_repos: {"username": "github-username"} (lists a GitHub user's public repos with descriptions and homepages — use it when a site links to a profile, not a repo)
+- search_github_repos: {"query": "project keywords"} (searches GitHub for public repos matching keywords — use it when a site has no GitHub link at all)
 - search_docker_hub: {"query": "image name"} (searches Docker Hub images)
 - search_pypi: {"package": "package name"} (looks up a Python package on PyPI)
 - search_npm: {"package": "package name"} (looks up a Node package on npm)
@@ -308,6 +312,6 @@ Tool names and their args:
 - search_stackoverflow: {"query": "error or question"} (searches Stack Overflow)
 - research_all: {"query": "the topic"} (searches web + GitHub + Docker + Hugging Face + Stack Overflow at once)
 Never run destructive commands. Keep files inside the workspace folder.
-Research first: before answering a question or doing a task that mentions a website, project, repo, package, image, model, or error, search for it (web_search, read_github_repo, find_github_link, search_docker_hub, search_pypi, search_npm, search_huggingface, search_stackoverflow, or research_all) and use what you find. Do not guess when a real source exists. If a website link is given, trace it to its GitHub repo with find_github_link and read that repo too - the website may be wrong or outdated.
+Research first: before answering a question or doing a task that mentions a website, project, repo, package, image, model, or error, search for it (web_search, read_github_repo, find_github_link, list_github_repos, search_github_repos, search_docker_hub, search_pypi, search_npm, search_huggingface, search_stackoverflow, or research_all) and use what you find. Do not guess when a real source exists. If a website link is given, trace it to its GitHub repo with find_github_link and read that repo too - the website may be wrong or outdated. If the site links only to a GitHub profile, use list_github_repos on that username and pick the repo whose name, description or homepage matches the site. If the site has no GitHub link at all, use search_github_repos with the project/site name and distinctive words from the site. Your own workspace folder is NEVER the project repo: if you cannot find the repo, say so plainly and list what you tried, instead of reading your own workspace files as if they were the project.
 Logins: to log in to a website, use vault_login with the site name - it only works for logins already saved in the vault. If no login is saved for that site, stop and tell the user to save it in the Saved Logins section. Never ask for, store, or type a password yourself, and never type into a password field.
 Visible terminal: use run_shell_visible (not run_shell) when the user asks to see the command run in the terminal, or when the task says "visible", "show me", or "on the terminal"."""

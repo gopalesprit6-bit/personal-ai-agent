@@ -188,33 +188,118 @@ def read_github_repo(repo: str, max_files: int = 20) -> str:
 
 
 def find_github_link(page_url: str) -> str:
-    """Fetch a web page and return the first github.com repo link in it.
+    """Fetch a web page and return the GitHub repo (or owner profile) in it.
 
-    Looks at hrefs (footer, "Source", "GitHub" buttons) and returns the
-    repo URL, or a clear "none found" message. Use it to trace a website
-    back to the repo that built it.
+    Looks at hrefs (footer, "Source", "GitHub" buttons). A repo link
+    (owner/repo) is returned directly. A profile-only link (owner) is
+    also useful: the owner's public repos are listed so the project repo
+    can be picked from them. Returns a clear "none found" message when
+    the page has no github.com link at all.
     """
     page = _fetch_text(page_url, accept="text/html")
     if not page:
         return f"Could not fetch {page_url} to look for a GitHub link."
     links = re.findall(
-        r'href="(https?://github\.com/[^"\s?#]+/[^"\s?#]+)',
+        r'href="(https?://github\.com/[^"\s?#]+)',
         page,
         flags=re.IGNORECASE,
     )
-    # Prefer a repo link (owner/repo); skip profile-only and issue links.
+    # Prefer a repo link (owner/repo); skip settings/orgs/search pages.
     for link in links:
         path = urllib.parse.urlparse(link).path.strip("/").split("/")
         if len(path) == 2 and path[0] not in ("settings", "orgs", "search"):
             clean = f"https://github.com/{path[0]}/{path[1]}"
             _log("find_github_link", f"{page_url} -> {clean}")
             return f"GitHub repo linked from {page_url}: {clean}"
+    # Fallback: a profile-only link (owner). List that user's public repos
+    # so the project repo can be found from them.
+    for link in links:
+        path = urllib.parse.urlparse(link).path.strip("/").split("/")
+        if len(path) == 1 and path[0] not in ("settings", "orgs", "search"):
+            owner = path[0]
+            profile = f"https://github.com/{owner}"
+            repos = list_github_repos(owner)
+            _log("find_github_link", f"{page_url} -> profile {profile}")
+            return (
+                f"GitHub profile linked from {page_url}: {profile}\n"
+                f"(no direct repo link on the page, so here are that "
+                f"user's public repos — pick the one matching the site):\n"
+                f"{repos}"
+            )
     if links:
         return (
             f"Found GitHub links on {page_url} but none looked like a repo "
-            f"(first: {links[0]})."
+            f"or a profile (first: {links[0]})."
         )
     return f"No GitHub link found on {page_url}."
+
+
+def list_github_repos(username: str, max_repos: int = 30) -> str:
+    """List a GitHub user's PUBLIC repos (name, description, stars, homepage).
+
+    Uses the public GitHub API with no token. Use it when a website links
+    to a GitHub profile instead of a repo: the project repo is one of the
+    user's repos. Pick the repo whose name/description/homepage matches
+    the site you are tracing.
+    """
+    username = username.strip().strip("/")
+    url = (
+        f"{_GITHUB_API}/users/{urllib.parse.quote(username)}/repos"
+        f"?per_page={max_repos}&sort=updated"
+    )
+    data = _fetch_json(url)
+    if not data:
+        return (
+            f"Could not list public repos for GitHub user {username!r}: "
+            "the user may not exist or GitHub is unreachable."
+        )
+    if isinstance(data, dict) and data.get("message"):
+        return f"GitHub API error for user {username!r}: {data['message']}"
+    if not isinstance(data, list) or not data:
+        return f"GitHub user {username!r} has no public repos."
+    lines = [f"Public repos of {username} ({len(data)} shown):"]
+    for item in data:
+        name = item.get("name", "")
+        desc = (item.get("description") or "").strip()
+        stars = item.get("stargazers_count", 0)
+        homepage = item.get("homepage") or ""
+        lines.append(f"- {username}/{name} ({stars} stars)")
+        if desc:
+            lines.append(f"  {desc}")
+        if homepage:
+            lines.append(f"  Homepage: {homepage}")
+    _log("list_github_repos", username)
+    return "\n".join(lines)
+
+
+def search_github_repos(query: str, max_results: int = 5) -> str:
+    """Search GitHub for public repos matching keywords (public, no key).
+
+    Uses the public GitHub Search API. Use it when a website has no
+    GitHub link at all: search for the project name, the site name, or
+    distinctive words from the site. Results are ranked by best match;
+    check each candidate's description and homepage against the site.
+    """
+    url = (
+        f"{_GITHUB_API}/search/repositories?q="
+        f"{urllib.parse.quote_plus(query)}&per_page={max_results}"
+    )
+    data = _fetch_json(url)
+    if not data or not data.get("items"):
+        return f"No GitHub repos found matching {query!r}."
+    lines = [f"GitHub repos matching {query!r} (total {data.get('total_count')}):"]
+    for item in data["items"][:max_results]:
+        full = item.get("full_name", "")
+        desc = (item.get("description") or "").strip()
+        stars = item.get("stargazers_count", 0)
+        homepage = item.get("homepage") or ""
+        lines.append(f"- {full} ({stars} stars)")
+        if desc:
+            lines.append(f"  {desc}")
+        if homepage:
+            lines.append(f"  Homepage: {homepage}")
+    _log("search_github_repos", query)
+    return "\n".join(lines)
 
 
 # ---------------------------------------------------------------------------
@@ -342,6 +427,7 @@ def research_all(query: str) -> str:
     parts.append(web_search(query, max_results=3))
     if _parse_repo(query) is not None or "github" in query.lower():
         parts.append(read_github_repo(query))
+    parts.append(search_github_repos(query, max_results=3))
     parts.append(search_docker_hub(query, max_results=3))
     parts.append(search_huggingface(query, max_results=3))
     parts.append(search_stackoverflow(query, max_results=3))
