@@ -91,6 +91,11 @@ python cli.py --url http://<tailscale-ip>:8000 "summarise this file for me"
 
 ## Using it
 
+New here? Read **[USAGE.md](USAGE.md)** — the plain-language guide:
+install, the four modes, saved logins, memory, visible terminal, the
+half-answer rule, adding your own model, Kali always-ready, and
+troubleshooting.
+
 - **Mode buttons** switch between Chat, Team, Agent, and Orchestrate. In Team,
   Agent, and Orchestrate mode the model selector is disabled — those modes
   pick models themselves.

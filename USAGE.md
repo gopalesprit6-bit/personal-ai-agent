@@ -1,0 +1,162 @@
+# How to use the Personal AI Agent
+
+A plain-language guide. If you can read this, you can run the agent.
+
+## 1. Install on a fresh PC
+
+**Windows** — double-click **`install.bat`** in this folder. That is the
+whole install. It checks for Python 3.11+ and Git first and installs
+them with winget if they are missing (if winget cannot, it prints the
+exact download link). Then it runs the full setup: Ollama, local models
+that fit your RAM, the Python environment, Playwright Chromium. It
+creates Desktop, Start Menu and Startup shortcuts, and opens
+http://localhost:8000.
+
+**Kali / Linux** — run **`./install.sh`** (as root on Kali, so it can
+install the systemd service: `sudo ./install.sh`). It auto-installs
+python3, git and Ollama if missing (apt / official installer), pulls
+the small base model `llama3.2:3b` if no model is present yet, installs
+the systemd service, and puts a launcher in the applications menu.
+Kali uses port **8001**; other Linux uses **8000**.
+
+What a fresh PC downloads (approximate, all free): Python ~100 MB,
+Git ~300 MB, Ollama ~600 MB, local models ~2 GB (low RAM) to ~12 GB
+(16 GB+ RAM), Playwright Chromium ~125 MB, Python packages ~50-100 MB.
+See `INSTALL-WINDOWS.md` / `INSTALL-LINUX.md` for the exact list.
+
+## 2. The four modes
+
+Open the agent page (Windows: http://localhost:8000, Kali:
+http://localhost:8001). The mode buttons are at the top.
+
+- **Chat** — talk to one model. Pick a model, or leave it on Auto and
+  the router picks one. Example: "Explain photosynthesis in simple
+  words." You get one answer from one model.
+- **Team** — a task is split into 2-5 parts, run in parallel on
+  capability-matched models, then merged into one answer. Example:
+  "Plan a weekend trip to Jaipur and draft the packing list."
+- **Agent** — the model uses tools (shell, read/write files, list
+  folders, a real Chromium browser) inside the `workspace/` folder,
+  up to 25 steps. Example: "List the text files in the workspace and
+  tell me which is the longest." It keeps working until the task is
+  done or it is genuinely blocked, then it tells you exactly what it
+  needs. Every tool action is logged in `logs/tool-actions.log`.
+- **Orchestrate** — all models together. Pick one of the two:
+  - **Answer a question** — the question is split into pieces, each
+    piece goes to the best-suited model, and you get one systematic
+    answer. Example: "Why is the sky blue, and how do rainbows form?"
+  - **Do a task** — the task is planned with the strongest model and
+    executed step by step, with all models helping where a decision is
+    needed. Example: "Ping google.com and report the result."
+
+## 3. Secure vault (saved logins)
+
+The **Saved Logins** panel on the agent page stores logins encrypted
+on this machine only. To save one: type the site name, the site URL,
+your username and your password, and click Save. The password is
+encrypted (Fernet) and stored in `data/vault.json` with a key in
+`data/vault.key` — both files are readable only by you. The password is
+never shown, never logged, and never leaves this machine.
+
+Once a login is saved, you can ask the agent to sign in with it (the
+"Log in" button, or an Orchestrate / Agent task that needs that site).
+The agent fills the username and password from the vault and submits
+the form. It will never type a password that is not saved in the vault,
+and it never asks you for a password in chat.
+
+## 4. Memory
+
+Tell the agent something to remember by writing it in chat, for
+example: "remember that my favourite colour is teal" or "note that the
+project deadline is 15 December". The agent stores it and brings it up
+when it is relevant later — ask "what is my favourite colour?" and it
+will answer from memory.
+
+The **Memory** panel on the agent page lists everything it remembers.
+You can delete any fact there, and you can add one directly. Memory
+lives in `data/memory.json` on this machine only.
+
+## 5. Visible terminal
+
+Tick the **"Run in visible terminal"** checkbox before you send a task.
+The agent then runs the command in a real terminal window on your
+screen — Windows opens a PowerShell window, Kali opens a qterminal
+window — so you can watch every line as it is typed and see the result
+yourself. The window stays open after the command finishes. The chat
+also gives you a systematic written result of the same run, so you get
+both: the live terminal and the summary.
+
+## 6. The half-answer rule
+
+If a model gives a half answer, or cannot answer a piece at all, the
+agent does **not** accept it. It breaks that piece down again into
+smaller pieces, gives them to all the free models, and repeats until a
+complete answer comes out. It never gives up on a piece and never
+invents an answer — if a piece is still incomplete after the retries,
+it tells you plainly which models tried and what is missing. This
+costs nothing extra: only free models are ever used.
+
+## 7. Add your own model
+
+1. Put the provider's API key in `.env` (one line, e.g. `MY_KEY=...`).
+   Get the key from the provider's website (Groq, Gemini, DeepSeek,
+   Venice, OpenAI, or any OpenAI-compatible provider).
+2. Add one entry to `models.json`:
+   ```json
+   {"id": "my-model", "display_name": "My Model (hosted)",
+    "provider": "openai-compatible", "base_url": "https://api.example.com/v1",
+    "api_key_env": "MY_KEY", "capabilities": ["chat"]}
+   ```
+3. Restart the agent. The model appears in the selector when its key is
+   present in `.env`; without the key it stays hidden. A local Ollama
+   model needs no key — just `ollama pull <name>` and an `ollama` entry.
+   See also the "Adding models" section in `README.md`.
+
+## 8. Kali always-ready
+
+On Kali the agent runs as a real **systemd service**
+(`personal-ai-agent.service`): it starts when Kali boots, restarts
+itself if it stops, and answers on **localhost:8001** (Windows uses
+**localhost:8000**). On the Windows side, the **Keep Kali Alive**
+holder (a Startup shortcut running `keep-kali-alive.ps1`) holds WSL
+open forever, so Kali never idles out and the agent is always ready.
+Check it with:
+
+```bash
+systemctl is-enabled personal-ai-agent.service   # enabled
+systemctl is-active personal-ai-agent.service    # active
+curl http://localhost:8001/api/health            # {"ok":true}
+```
+
+## 9. Troubleshooting
+
+- **Agent page won't open (Windows)** — the agent is not running.
+  Double-click the **Personal AI Agent** desktop shortcut, or run
+  `start-agent.bat` in this folder, then reload http://localhost:8000.
+- **Agent page won't open (Kali)** — WSL may be down. From Windows
+  PowerShell run `wsl -d kali-linux` (keep that window open) and the
+  agent should come up; or check the service with the commands in
+  section 8. If the page still refuses, run `./start.sh` in
+  `~/PersonalAIAgent` inside Kali.
+- **A model shows unavailable** — for a hosted model, check its API key
+  is in `.env` (one line, no quotes, no extra spaces). For a local
+  model, check Ollama has it: `ollama list` — if it is missing, run
+  `ollama pull <model-name>`.
+- **A login task stops and asks** — by design. The agent never types a
+  password that is not saved in the vault, and it never asks for a
+  password, a one-time code, a payment, or a decision in chat. Save
+  the login in the Saved Logins panel first (section 3), then ask
+  again — or sign in yourself in the browser.
+- **"No chat model is available"** — Ollama is not running, or no model
+  is downloaded. Run `ollama serve` in one terminal and
+  `ollama pull llama3.2` in another, then reload the page.
+
+## 10. Your API keys (.env) are never in the repo
+
+`.env` (your real API keys) is in `.gitignore` and is never committed
+or pushed — the repo only ships a blank `.env.example` template. To
+use your keys on another PC: copy the `.env` file from your PC into
+the agent folder on the other PC (next to `install.bat` /
+`install.sh`) **before** running the installer. The installer uses it
+as-is and never overwrites it. If there is no `.env`, the installer
+creates one from `.env.example` and you paste your keys into it.
