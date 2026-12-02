@@ -1,0 +1,24 @@
+# Secrets and local credentials - NEVER commit these.
+.env
+*.pem
+*.key
+
+# Runtime state: history, memory, vault, watcher caches.
+data/
+
+# Python virtual environment and caches.
+.venv/
+__pycache__/
+*.pyc
+
+# Logs.
+logs/
+*.log
+
+# The agent's working folder (user files land here at runtime).
+workspace/
+
+# OS / editor clutter.
+.DS_Store
+Thumbs.db
+.vscode/

@@ -1,0 +1,9 @@
+fastapi>=0.115
+uvicorn>=0.32
+httpx>=0.28
+python-dotenv>=1.0
+playwright>=1.49
+cryptography>=42
+# cryptography is the vault's preferred encryption backend (Fernet). When it
+# is not installed the vault uses a clearly-labelled stdlib fallback instead,
+# so the agent still works - install it with pip to get Fernet.

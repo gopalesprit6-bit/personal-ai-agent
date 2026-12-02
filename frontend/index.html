@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Personal AI Agent</title>
+<style>
+  :root { --bg: #121417; --panel: #1a1d21; --panel2: #22262b; --text: #e8e8e8;
+          --muted: #9aa0a6; --accent: #4f8cff; --border: #2e3338; --user: #24344d; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { display: flex; gap: 12px; align-items: center; flex-wrap: wrap;
+           padding: 12px 16px; background: var(--panel); border-bottom: 1px solid var(--border); }
+  header h1 { font-size: 18px; margin: 0 8px 0 0; }
+  header select, header button.mode { background: var(--panel2); color: var(--text);
+    border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px; font-size: 14px; cursor: pointer; }
+  header button.mode.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+  #status { margin-left: auto; font-size: 13px; color: var(--muted); }
+  #chat { max-width: 860px; margin: 0 auto; padding: 20px 16px 120px; }
+  .msg { margin: 14px 0; padding: 12px 14px; border-radius: 12px; line-height: 1.55;
+         white-space: pre-wrap; word-wrap: break-word; }
+  .msg.user { background: var(--user); margin-left: 60px; }
+  .msg.assistant { background: var(--panel); margin-right: 60px; }
+  .meta { font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+  .meta .badge { background: var(--panel2); border: 1px solid var(--border);
+    border-radius: 6px; padding: 1px 7px; margin-right: 6px; }
+  details.steps { margin-top: 10px; background: var(--panel2); border: 1px solid var(--border);
+    border-radius: 8px; padding: 8px 10px; font-size: 13px; }
+  details.steps summary { cursor: pointer; color: var(--muted); }
+  details.steps .step { margin-top: 8px; border-top: 1px solid var(--border); padding-top: 8px; }
+  details.steps code { background: #101214; padding: 1px 5px; border-radius: 4px; }
+  details.steps pre { background: #101214; padding: 8px; border-radius: 6px;
+    overflow-x: auto; white-space: pre-wrap; }
+  .part { margin-top: 8px; border-top: 1px solid var(--border); padding-top: 8px; }
+  #composer { position: fixed; left: 0; right: 0; bottom: 0; background: var(--panel);
+    border-top: 1px solid var(--border); padding: 12px 16px; display: flex; gap: 10px;
+    max-width: 860px; margin: 0 auto; }
+  #input { flex: 1; background: var(--panel2); color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 10px; font-size: 15px; resize: vertical; min-height: 42px; }
+  #send { background: var(--accent); color: #fff; border: none; border-radius: 8px;
+    padding: 0 20px; font-size: 15px; cursor: pointer; }
+  #send:disabled { opacity: .5; cursor: default; }
+  #panels { max-width: 860px; margin: 0 auto; padding: 0 16px 20px; }
+  #panels details { background: var(--panel); border: 1px solid var(--border);
+    border-radius: 10px; padding: 10px 14px; margin-bottom: 10px; }
+  #panels summary { cursor: pointer; color: var(--muted); font-size: 14px; }
+  #panels label { display: block; font-size: 13px; color: var(--muted); margin-top: 8px; }
+  #panels input { width: 100%; background: var(--panel2); color: var(--text);
+    border: 1px solid var(--border); border-radius: 6px; padding: 7px 9px;
+    font-size: 14px; margin-top: 3px; }
+  #panels button { background: var(--panel2); color: var(--text); border: 1px solid var(--border);
+    border-radius: 6px; padding: 6px 12px; font-size: 13px; cursor: pointer; margin-top: 8px; }
+  #panels button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  #panels ul { list-style: none; padding: 0; margin: 8px 0 0; font-size: 14px; }
+  #panels li { padding: 6px 0; border-top: 1px solid var(--border); }
+  #panels li button { margin: 0 0 0 8px; padding: 3px 9px; }
+  #panels .hint { font-size: 12px; color: var(--muted); margin-top: 8px; }
+  #visibleWrap { display: flex; align-items: center; gap: 6px; font-size: 13px;
+    color: var(--muted); max-width: 860px; margin: 0 auto; padding: 0 16px 8px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Personal AI Agent</h1>
+  <button class="mode active" data-mode="chat">Chat</button>
+  <button class="mode" data-mode="team">Team</button>
+  <button class="mode" data-mode="agent">Agent</button>
+  <button class="mode" data-mode="orchestrate">Orchestrate</button>
+  <select id="orchKind" title="Orchestrate: answer a question, or do a task" style="display:none">
+    <option value="answer">Answer a question</option>
+    <option value="task">Do a task</option>
+  </select>
+  <select id="model" title="Model (Auto lets the router decide)">
+    <option value="auto">Auto</option>
+  </select>
+  <span id="status">connecting…</span>
+</header>
+
+<div id="chat"></div>
+
+<div id="panels">
+  <details id="vaultPanel">
+    <summary>Saved Logins (secure vault)</summary>
+    <label>Site name <input id="vaultSite" placeholder="e.g. CUIMS"></label>
+    <label>Username / email <input id="vaultUser" placeholder="e.g. 25BCY70077@cuchd.in"></label>
+    <label>Password <input id="vaultPass" type="password" placeholder="saved encrypted, never shown"></label>
+    <label>Login page URL <input id="vaultUrl" placeholder="e.g. https://students.cuchd.in/"></label>
+    <button class="primary" id="vaultSave">Save login</button>
+    <span id="vaultMsg" class="hint"></span>
+    <ul id="vaultList"></ul>
+    <div class="hint">Logins are encrypted on this machine. The agent can only log in with a saved login — it never asks for a password in chat.</div>
+  </details>
+  <details id="memoryPanel">
+    <summary>Memory (things I should remember)</summary>
+    <label>Remember this <input id="memoryFact" placeholder="e.g. My student email is 25BCY70077@cuchd.in"></label>
+    <button class="primary" id="memorySave">Remember</button>
+    <span id="memoryMsg" class="hint"></span>
+    <ul id="memoryList"></ul>
+    <div class="hint">You can also say "remember that …" in chat. Memory is read at the start of every chat, so the agent can answer from it.</div>
+  </details>
+</div>
+
+<div id="visibleWrap">
+  <label><input type="checkbox" id="visibleTerm"> Run in visible terminal (opens a real terminal window you can watch)</label>
+</div>
+
+<div id="composer">
+  <textarea id="input" placeholder="Ask anything, or give the agent a task…"></textarea>
+  <button id="send">Send</button>
+</div>
+
+<script>
+const chatEl = document.getElementById('chat');
+const inputEl = document.getElementById('input');
+const modelEl = document.getElementById('model');
+const statusEl = document.getElementById('status');
+let mode = 'chat';
+
+function esc(s) {
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function addMessage(role, text, metaHtml) {
+  const div = document.createElement('div');
+  div.className = 'msg ' + role;
+  div.innerHTML = (metaHtml ? '<div class="meta">' + metaHtml + '</div>' : '')
+    + '<div>' + esc(text) + '</div>';
+  chatEl.appendChild(div);
+  window.scrollTo(0, document.body.scrollHeight);
+  return div;
+}
+
+function renderSteps(div, steps) {
+  if (!steps || !steps.length) return;
+  const d = document.createElement('details');
+  d.className = 'steps';
+  d.open = true;
+  d.innerHTML = '<summary>Agent steps (' + steps.length + ')</summary>' + steps.map(s =>
+    '<div class="step"><b>Step ' + s.step + ':</b> <code>' + esc(s.tool) + '</code> ' +
+    esc(JSON.stringify(s.args)) +
+    (s.thought ? '<br>thought: ' + esc(s.thought) : '') +
+    '<pre>' + esc(s.result) + '</pre></div>').join('');
+  div.appendChild(d);
+}
+
+function renderParts(div, parts) {
+  if (!parts || !parts.length) return;
+  const d = document.createElement('details');
+  d.className = 'steps';
+  d.open = true;
+  d.innerHTML = '<summary>Team parts (' + parts.length + ')</summary>' + parts.map(p =>
+    '<div class="part"><b>' + esc(p.subtask) + '</b> <span class="badge">' + esc(p.model) +
+    '</span><pre>' + esc(p.result) + '</pre></div>').join('');
+  div.appendChild(d);
+}
+
+async function loadModels() {
+  try {
+    const res = await fetch('/api/models');
+    const data = await res.json();
+    for (const m of data.models) {
+      const opt = document.createElement('option');
+      opt.value = m.id;
+      opt.textContent = m.display_name + (m.available ? '' : ' (unavailable)');
+      modelEl.appendChild(opt);
+    }
+    const up = data.models.filter(m => m.available).length;
+    statusEl.textContent = up + ' of ' + data.models.length + ' models available';
+  } catch (e) {
+    statusEl.textContent = 'backend unreachable';
+  }
+}
+
+async function send() {
+  const text = inputEl.value.trim();
+  if (!text) return;
+  inputEl.value = '';
+  document.getElementById('send').disabled = true;
+  addMessage('user', text, '<span class="badge">' + mode + '</span>');
+  const thinking = addMessage('assistant', '…', '');
+  try {
+    const res = await fetch('/api/chat', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({message: text, mode: mode, model: modelEl.value,
+        orchestrate_kind: document.getElementById('orchKind').value,
+        visible: document.getElementById('visibleTerm').checked}),
+    });
+    const data = await res.json();
+    thinking.remove();
+    const meta = (data.model ? '<span class="badge">' + esc(data.model) + '</span>' : '') +
+      '<span class="badge">' + esc(data.mode || mode) + '</span>';
+    const div = addMessage('assistant', data.answer || '(no answer)', meta);
+    renderSteps(div, data.steps);
+    renderParts(div, data.parts);
+  } catch (e) {
+    thinking.remove();
+    addMessage('assistant', 'Could not reach the backend. Is it running?', '');
+  }
+  document.getElementById('send').disabled = false;
+  inputEl.focus();
+}
+
+document.querySelectorAll('button.mode').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('button.mode').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    mode = btn.dataset.mode;
+    modelEl.disabled = (mode !== 'chat');
+    document.getElementById('orchKind').style.display =
+      (mode === 'orchestrate') ? '' : 'none';
+  });
+});
+document.getElementById('send').addEventListener('click', send);
+inputEl.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
+});
+
+async function loadVault() {
+  const list = document.getElementById('vaultList');
+  try {
+    const res = await fetch('/api/vault');
+    const data = await res.json();
+    list.innerHTML = '';
+    for (const l of data.logins) {
+      const li = document.createElement('li');
+      li.textContent = l.site + ' — ' + l.username + (l.url ? ' (' + l.url + ')' : '');
+      const loginBtn = document.createElement('button');
+      loginBtn.textContent = 'Log in';
+      loginBtn.addEventListener('click', async () => {
+        loginBtn.disabled = true;
+        loginBtn.textContent = 'Logging in…';
+        try {
+          const r = await fetch('/api/vault/login', {method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({site: l.site})});
+          const d = await r.json();
+          addMessage('assistant', d.result || '(no result)', '<span class="badge">vault login</span>');
+        } catch (e) {
+          addMessage('assistant', 'Could not reach the backend.', '');
+        }
+        loginBtn.disabled = false;
+        loginBtn.textContent = 'Log in';
+      });
+      const delBtn = document.createElement('button');
+      delBtn.textContent = 'Delete';
+      delBtn.addEventListener('click', async () => {
+        await fetch('/api/vault/' + encodeURIComponent(l.site), {method: 'DELETE'});
+        loadVault();
+      });
+      li.appendChild(loginBtn);
+      li.appendChild(delBtn);
+      list.appendChild(li);
+    }
+    if (!data.logins.length) {
+      list.innerHTML = '<li>No logins saved yet.</li>';
+    }
+  } catch (e) {
+    list.innerHTML = '<li>Backend unreachable.</li>';
+  }
+}
+
+document.getElementById('vaultSave').addEventListener('click', async () => {
+  const site = document.getElementById('vaultSite').value.trim();
+  const username = document.getElementById('vaultUser').value.trim();
+  const password = document.getElementById('vaultPass').value;
+  const url = document.getElementById('vaultUrl').value.trim();
+  const msg = document.getElementById('vaultMsg');
+  if (!site || !username || !password) { msg.textContent = 'Site, username and password are all needed.'; return; }
+  try {
+    const res = await fetch('/api/vault', {method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({site, username, password, url})});
+    const data = await res.json();
+    if (res.ok) {
+      msg.textContent = 'Saved ' + data.saved.site + ' (encrypted).';
+      document.getElementById('vaultPass').value = '';
+      loadVault();
+    } else {
+      msg.textContent = data.error || 'Could not save.';
+    }
+  } catch (e) { msg.textContent = 'Backend unreachable.'; }
+});
+
+async function loadMemory() {
+  const list = document.getElementById('memoryList');
+  try {
+    const res = await fetch('/api/memory');
+    const data = await res.json();
+    list.innerHTML = '';
+    for (const f of data.facts) {
+      const li = document.createElement('li');
+      li.textContent = f.fact + (f.date ? ' (' + f.date + ')' : '');
+      const delBtn = document.createElement('button');
+      delBtn.textContent = 'Forget';
+      delBtn.addEventListener('click', async () => {
+        await fetch('/api/memory', {method: 'DELETE',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({fact: f.fact})});
+        loadMemory();
+      });
+      li.appendChild(delBtn);
+      list.appendChild(li);
+    }
+    if (!data.facts.length) list.innerHTML = '<li>Nothing remembered yet.</li>';
+  } catch (e) {
+    list.innerHTML = '<li>Backend unreachable.</li>';
+  }
+}
+
+document.getElementById('memorySave').addEventListener('click', async () => {
+  const fact = document.getElementById('memoryFact').value.trim();
+  const msg = document.getElementById('memoryMsg');
+  if (!fact) { msg.textContent = 'Type a fact first.'; return; }
+  try {
+    const res = await fetch('/api/memory', {method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({fact})});
+    const data = await res.json();
+    msg.textContent = res.ok ? (data.stored ? 'Remembered.' : 'Already remembered.') : (data.error || 'Could not save.');
+    if (res.ok) { document.getElementById('memoryFact').value = ''; loadMemory(); }
+  } catch (e) { msg.textContent = 'Backend unreachable.'; }
+});
+
+document.getElementById('vaultPanel').addEventListener('toggle', e => { if (e.target.open) loadVault(); });
+document.getElementById('memoryPanel').addEventListener('toggle', e => { if (e.target.open) loadMemory(); });
+loadModels();
+loadVault();
+loadMemory();
+</script>
+</body>
+</html>

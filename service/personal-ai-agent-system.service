@@ -1,0 +1,28 @@
+# System service template for the personal AI agent (Linux).
+#
+# This is the SYSTEM service (installed in /etc/systemd/system/). It runs
+# as a normal user (User=) so it does not need a login session, linger, or
+# a user D-Bus bus - which is why it is the reliable choice on WSL2/Kali,
+# where user services are flaky.
+#
+# install.sh fills in __PROJECT_DIR__, __PORT__ and __USER__ and installs
+# this as /etc/systemd/system/personal-ai-agent.service, then enables and
+# starts it. The plain user-service template (personal-ai-agent.service,
+# WantedBy=default.target) is still there for ordinary desktop Linux.
+[Unit]
+Description=Personal AI Agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=__USER__
+Group=__USER__
+WorkingDirectory=__PROJECT_DIR__
+ExecStart=__PROJECT_DIR__/.venv/bin/python -m uvicorn backend.app:app --host 0.0.0.0 --port __PORT__
+Restart=on-failure
+RestartSec=5
+Environment=PORT=__PORT__
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,811 @@
+"""Multi-model orchestration: let ALL registered models work together.
+
+The user asked for this directly: when he asks a QUESTION, break it into
+pieces, ask the RIGHT model for each piece, and give ONE systematic answer.
+When he gives a TASK, plan it with the models and execute it with their help.
+
+Two flows live here:
+
+1. answer(question)  - the "question" flow.
+   Decompose -> route each sub-question to the best-suited model ->
+   run them -> synthesize ONE organised answer with clear headings.
+   This is what the old Team mode only approximated: Team splits a task and
+   merges parts, but every part is answered by whichever model the router
+   happened to pick, and the merge is a plain concatenation. The orchestrator
+   routes each piece deliberately (code -> coder model, general -> fast
+   hosted model, vision -> vision model) and synthesises a structured answer.
+
+2. task(task)  - the "do it" flow.
+   Plan with the strongest available model -> execute the plan step by step
+   with the existing tools (run_shell, files, browser) -> decide each step
+   with the best-suited model where a decision is needed -> return a
+   systematic summary of what was done.
+   The old single-model Agent mode uses one weak local model (llama3.2:3b)
+   for everything - planning, deciding AND acting - which is why it guesses
+   badly on hard tasks. The orchestrator plans with the strongest model and
+   only consults a model per step when a decision is actually needed.
+
+Groq note: the hosted Groq model (gpt-oss-20b) is a reasoning model that
+natively emits tool calls. The old Agent mode failed against it with
+HTTP 400 "Tool choice is none, but model called a tool". The orchestrator
+never sends a tools field - it uses providers.chat, which sends plain chat
+completions only - and every sub-answer carries a "plain text only, do not
+call tools" instruction. If a hosted model still refuses (400/404/etc.),
+the call falls back to the next-best model for that piece instead of
+failing the whole run. No API keys are read or stored here; keys stay in
+.env exactly as before.
+
+Gopal's half-answer rule (2 Dec 2026): if a model gives a HALF answer to
+a piece - or cannot answer it at all - that means the cheap model could
+not do the hard work. The answer is NOT accepted and the run does NOT
+stop. Instead the piece is broken down AGAIN into smaller pieces and
+given to ALL the models, and this repeats until a complete, god-level
+result comes out - always FOR FREE. The remedy for a weak model is a
+smaller piece and/or a stronger FREE model (Groq gpt-oss-20b, a bigger
+local model), never a purchase and never giving up. _is_complete() is the
+quality gate; _answer_piece() and _execute_step() do the recursive
+breakdown, at most MAX_RETRY_DEPTH extra levels (3 levels total). If a
+piece is still incomplete after that, the final answer says so plainly -
+which models tried, what is missing - instead of inventing an answer.
+Only free models are ever used: the registry holds free tiers only
+(Groq free, Gemini free, Venice unfunded, local Ollama).
+"""
+
+import json
+import platform
+import re
+
+import memory as agent_memory
+from providers import ModelUnavailable, chat
+from registry import available_models
+from router import CODE_WORDS, VISION_WORDS
+from team import _heuristic_split
+from tools import TOOLS
+
+# The OS this agent runs on, so the model generates commands in the right
+# syntax. Without it the model guesses Linux-style flags on Windows
+# (e.g. "ping -c 4" which Windows rejects - Windows ping uses -n).
+def _os_note() -> str:
+    system = platform.system()
+    if system == "Windows":
+        return ("You are running on Windows. Use Windows commands "
+                "(cmd / PowerShell syntax): ping uses -n for count "
+                "(e.g. ping -n 4 google.com), never -c; list files with "
+                "dir; paths use backslashes.")
+    if system == "Darwin":
+        return ("You are running on macOS. Use macOS / bash commands.")
+    return ("You are running on Linux (Kali). Use bash commands: "
+            "ping uses -c for count (e.g. ping -c 4 google.com); "
+            "list files with ls; paths use forward slashes.")
+
+# How many pieces a question is split into (2-6), and how many plan steps
+# a task is broken into at most.
+MAX_PIECES = 6
+MAX_PLAN_STEPS = 12
+MAX_DECIDE_TRIES = 2
+
+# How many extra breakdown levels a half-answered piece (or a failed task
+# step) may be split into again. Depth 0 is the original piece/step, so the
+# total is 3 levels. This bounds the recursion: a piece that is still
+# incomplete after 3 levels is reported as incomplete, not retried forever.
+MAX_RETRY_DEPTH = 2
+
+# Steers reasoning/hosted models away from native tool calls. Groq's
+# gpt-oss models will otherwise try to emit a tool call and get a 400.
+PLAIN_TEXT_ONLY = (
+    "Answer directly and completely. Reply in plain text only. "
+    "Do not call any tools and do not output JSON."
+)
+
+DECOMPOSE_PROMPT = """Split the question below into 2 to 6 smaller sub-questions
+that together cover the whole question. Each sub-question must be
+self-contained (someone answering only that sub-question should not need
+the others). Reply with ONLY a JSON array of strings, nothing else.
+Example: ["What is X?", "How does X work?", "What are the drawbacks of X?"]"""
+
+SYNTHESISE_PROMPT = """Combine the sub-answers below into ONE systematic,
+well-organised final answer to the original question. Use clear headings
+and a logical order. Keep every fact from the sub-answers, resolve any
+contradictions by saying which answer is more likely and why, and do not
+invent new facts. If a sub-answer is missing or failed, say so instead
+of guessing."""
+
+PLAN_PROMPT = """Break the task below into an ordered plan of at most %d steps.
+Each step is one JSON object with these keys:
+  "step": one short sentence saying what to do,
+  "tool": one of run_shell, run_shell_visible, vault_login, read_file,
+          write_file, list_dir, browser_open,
+          browser_read, browser_click, browser_type, browser_screenshot,
+          or "decide" when the exact tool call needs a model to decide it
+          at run time (for example when the next command depends on the
+          previous step's output),
+  "args": the tool arguments as an object ({} for browser_read, {} for a
+          "decide" step).
+Use EXACTLY these argument names (a wrong name makes the call fail):
+  - run_shell: {"command": "the shell command"} (NOT "cmd") - hidden, for background work
+  - run_shell_visible: {"command": "the shell command"} - runs in a REAL visible terminal window the user can watch; use this when the task says "visible", "show me", "on the terminal", or the user wants to watch it run
+  - vault_login: {"site": "the saved login name"} - the ONLY way to log in to a website; use it when the task is a login
+  - read_file: {"path": "relative/path.txt"}
+  - write_file: {"path": "relative/path.txt", "content": "file contents"}
+  - list_dir: {"path": "relative/folder"} ("." for the workspace itself)
+  - browser_open: {"url": "https://example.com"}
+  - browser_click: {"selector": "text=Sign in"}
+  - browser_type: {"selector": "input[name=q]", "text": "what to type"}
+  - browser_screenshot: {"name": "page.png"}
+Reply with ONLY a JSON array of such objects, nothing else.
+Never plan a step that asks for, stores, or types a password. If the task
+needs a login, use vault_login with the site name - it only works for
+logins already saved in the vault. If no login is saved for that site, put
+exactly one step with tool "decide" whose step text says the login needs
+to be saved first, and stop the plan there. If the task needs a one-time
+code, a human decision, or a payment, put exactly one step with tool
+"decide" whose step text says what is needed, and stop the plan there.""" % MAX_PLAN_STEPS
+
+SUMMARISE_PROMPT = """Write a systematic summary of this finished task.
+Use clear headings: what was asked, what was done (step by step with the
+result of each step), and what is still left or needs the user. Keep every
+fact from the step results and do not invent new ones."""
+
+# Prompts used when a piece/step was half-answered or failed and has to be
+# broken down AGAIN (Gopal's rule). The pieces must get SMALLER and SIMPLER
+# each level, so a cheap free model can handle them.
+RETRY_DECOMPOSE_PROMPT = """Split the question below into 2 to 4 SMALLER, SIMPLER
+sub-questions that together cover the whole question. Each one must be easy
+enough for a small free model to answer on its own, and self-contained
+(someone answering only that sub-question should not need the others).
+Reply with ONLY a JSON array of strings, nothing else.
+Example: ["What is X in one sentence?", "Give one simple example of X."]"""
+
+RETRY_SYNTHESISE_PROMPT = """The first answer to the question below was incomplete
+(too short, a refusal, or it did not cover the question). The question was
+broken into smaller pieces and each piece was answered. Combine those
+sub-answers into ONE complete answer to the original question. Use clear
+headings. Keep every fact from the sub-answers and do not invent new
+facts. If some part is still missing, say exactly what is missing instead
+of guessing."""
+
+RETRY_PLAN_PROMPT = """Break the single step below into 2 to 4 SMALLER, SIMPLER
+steps that together do the same job. Each step must be easy enough to run
+on its own. Each step is one JSON object with these keys:
+  "step": one short sentence saying what to do,
+  "tool": one of run_shell, run_shell_visible, vault_login, read_file,
+          write_file, list_dir, browser_open, browser_read, browser_click,
+          browser_type, browser_screenshot, or "decide",
+  "args": the tool arguments as an object.
+Use EXACTLY these argument names (a wrong name makes the call fail):
+  - run_shell: {"command": "the shell command"} (NOT "cmd")
+  - run_shell_visible: {"command": "the shell command"}
+  - vault_login: {"site": "the saved login name"}
+  - read_file: {"path": "relative/path.txt"}
+  - write_file: {"path": "relative/path.txt", "content": "file contents"}
+  - list_dir: {"path": "relative/folder"}
+  - browser_open: {"url": "https://example.com"}
+  - browser_click: {"selector": "text=Sign in"}
+  - browser_type: {"selector": "input[name=q]", "text": "what to type"}
+  - browser_screenshot: {"name": "page.png"}
+Reply with ONLY a JSON array of such objects, nothing else.
+Never plan a step that asks for, stores, or types a password."""
+
+
+def _memory_messages() -> list[dict]:
+    """A system message with the remembered facts, or [] when nothing is
+    remembered yet. Prepended to model calls so the agent can answer from
+    memory instead of asking again."""
+    block = agent_memory.system_block()
+    if not block:
+        return []
+    return [{"role": "system", "content": block}]
+
+
+def _needed_capability(text: str) -> str:
+    """Which capability tag a piece needs: code, vision, or chat.
+
+    Same word lists as router.needed_capability, but matched on whole words
+    (``\\b``) instead of raw substrings. The router's substring match sends
+    "photosynthesis" to the vision model because it contains "photo" - a
+    question about photosynthesis is a chat question, not an image question.
+    """
+    lowered = " " + text.lower() + " "
+    for words, tag in ((CODE_WORDS, "code"), (VISION_WORDS, "vision")):
+        for word in words:
+            if re.search(r"(?<!\w)" + re.escape(word) + r"(?!\w)", lowered):
+                return tag
+    return "chat"
+
+
+def _candidates(capability: str, prefer_hosted: bool) -> list[dict]:
+    """Available models with this capability, ordered by preference.
+
+    prefer_hosted=True puts fast hosted models first (Groq/Gemini/Venice),
+    then local Ollama models. prefer_hosted=False does the opposite.
+    """
+    usable = [m for m in available_models()
+              if m.get("available") and capability in m.get("capabilities", [])]
+    hosted = [m for m in usable if m.get("provider") != "ollama"]
+    local = [m for m in usable if m.get("provider") == "ollama"]
+    return (hosted + local) if prefer_hosted else (local + hosted)
+
+
+def _pick(capability: str, prefer_hosted: bool = True) -> dict | None:
+    """Best available model for a capability, or None when nothing fits."""
+    ordered = _candidates(capability, prefer_hosted)
+    return ordered[0] if ordered else None
+
+
+def _call(entry: dict, messages: list[dict], capability: str) -> tuple[str, str]:
+    """Call one model, falling back to the next-best model on failure.
+
+    Returns (reply text, model id actually used). Raises ModelUnavailable
+    only when every candidate for the capability failed.
+    """
+    errors = []
+    tried = [entry["id"]]
+    try:
+        return chat(entry, messages), entry["id"]
+    except ModelUnavailable as error:
+        errors.append(f"{entry['id']}: {error}")
+    for fallback in _candidates(capability, prefer_hosted=True):
+        if fallback["id"] in tried:
+            continue
+        tried.append(fallback["id"])
+        try:
+            return chat(fallback, messages), fallback["id"]
+        except ModelUnavailable as error:
+            errors.append(f"{fallback['id']}: {error}")
+    raise ModelUnavailable("All models failed for this piece: " + "; ".join(errors))
+
+
+def _parse_json_array(text: str) -> list | None:
+    """Pull a JSON array out of a model reply, or None when there is none."""
+    start = text.find("[")
+    end = text.rfind("]")
+    if start == -1 or end == -1 or end <= start:
+        return None
+    try:
+        value = json.loads(text[start:end + 1])
+    except ValueError:
+        return None
+    return value if isinstance(value, list) else None
+
+
+# Phrases that mean the model refused or failed instead of answering.
+# (Kept to strong refusal signals; a passing "I don't know" inside an
+# otherwise full answer is not treated as a refusal.)
+_REFUSAL_PHRASES = (
+    "i cannot", "i can't", "i am unable", "i'm unable", "i am not able",
+    "i'm not able", "cannot help", "can't help", "unable to help",
+    "as an ai", "as a language model", "i don't have access",
+    "i do not have access",
+)
+# Markers the tools/orchestrator itself put in a failed result. "No such
+# file" and "Not a folder" are deliberately NOT here: they are real,
+# informative results (the file genuinely does not exist), not failures.
+_ERROR_MARKERS = (
+    "could not be answered", "could not run", "all models failed",
+    "model unavailable", "modelunavailable", "bad arguments",
+    "unknown tool", "timed out", "blocked:", "could not decide",
+    "could not read the file", "could not write the file",
+    "could not list the folder", "could not run the command",
+)
+_STOPWORDS = {
+    "the", "a", "an", "and", "or", "of", "to", "in", "on", "for", "with",
+    "is", "are", "was", "were", "what", "how", "why", "when", "where",
+    "which", "that", "this", "from", "into", "about", "explain", "describe",
+    "give", "tell", "write", "list", "show", "please", "your", "you",
+    "its", "it", "be", "by", "at", "as", "do", "does", "did", "can",
+}
+
+
+def _significant_words(text: str) -> set:
+    """Content words (>=4 letters, not stopwords) for the off-topic check."""
+    words = re.findall(r"[a-z]{4,}", str(text).lower())
+    return {w for w in words if w not in _STOPWORDS}
+
+
+def _is_complete(piece: str, answer) -> bool:
+    """Quality gate: is this a complete answer to the piece, or half/failed?
+
+    Gopal's rule: a half answer or a refusal is NOT accepted. It means the
+    model was too weak for that piece, so the piece must be broken down
+    again and given to the models until a complete answer comes out free.
+    Returns True only when the answer looks complete. A clear heuristic,
+    deliberately conservative: it only rejects an answer on a strong
+    signal (empty, refusal, error marker, "cannot be done" with no reason,
+    a long question answered in a few words, or a long answer that shares
+    no content word at all with the piece).
+    """
+    if answer is None:
+        return False
+    text = str(answer).strip()
+    if not text:
+        return False
+    lowered = text.lower()
+    # A bare echo of the question is not an answer.
+    if lowered == str(piece).strip().lower():
+        return False
+    # Refusals and error markers are not answers.
+    for phrase in _REFUSAL_PHRASES:
+        if phrase in lowered:
+            return False
+    for marker in _ERROR_MARKERS:
+        if marker in lowered:
+            return False
+    piece_words = str(piece).split()
+    answer_words = text.split()
+    # Says it cannot be done, without explaining why.
+    if len(answer_words) < 40 and any(
+            p in lowered for p in
+            ("cannot be done", "can't be done", "not possible",
+             "unable to do", "impossible to do")):
+        return False
+    # A long question that got a one-line reply is a half answer.
+    if len(piece_words) > 10 and len(answer_words) < 10:
+        return False
+    # An open-ended question ("explain / how / why") answered in a few words.
+    if len(answer_words) < 10 and any(
+            w in str(piece).lower() for w in
+            ("explain", "describe", "how does", "how do", "why does",
+             "why do", "what are the", "compare")):
+        return False
+    # A long answer sharing no content word at all with the piece is
+    # off-topic. Needs a piece with several content words, so a single
+    # topic word (e.g. "photosynthesis") answered in its own words is not
+    # wrongly rejected.
+    piece_sig = _significant_words(piece)
+    if len(piece_sig) >= 4 and len(answer_words) > 20:
+        if not piece_sig.intersection(_significant_words(text)):
+            return False
+    return True
+
+
+def _decompose(question: str, decomposer: dict) -> list[str]:
+    """Split a question into sub-questions (model first, heuristic fallback)."""
+    try:
+        reply, _ = _call(
+            decomposer,
+            [{"role": "user",
+              "content": DECOMPOSE_PROMPT + "\n\nQuestion: " + question}],
+            "chat",
+        )
+        pieces = _parse_json_array(reply)
+        pieces = [str(p).strip() for p in (pieces or []) if str(p).strip()]
+        if 2 <= len(pieces) <= MAX_PIECES:
+            return pieces
+    except ModelUnavailable:
+        pass
+    pieces = _heuristic_split(question)
+    return pieces[:MAX_PIECES] if pieces else [question]
+
+
+def _decompose_retry(piece: str, decomposer: dict) -> list[str]:
+    """Split one half-answered piece into 2-4 smaller, simpler pieces.
+
+    Used by the half-answer rule: the pieces must get SMALLER each level,
+    so a cheap free model can handle them. Falls back to the heuristic
+    split when no model is available to do the splitting.
+    """
+    try:
+        reply, _ = _call(
+            decomposer,
+            [{"role": "user",
+              "content": RETRY_DECOMPOSE_PROMPT + "\n\nQuestion: " + piece}],
+            "chat",
+        )
+        pieces = _parse_json_array(reply)
+        pieces = [str(p).strip() for p in (pieces or []) if str(p).strip()]
+        if 2 <= len(pieces) <= 4:
+            return pieces
+    except ModelUnavailable:
+        pass
+    pieces = _heuristic_split(piece)
+    return pieces[:4] if pieces else [piece]
+
+
+def _answer_piece(piece: str, decomposer: dict, depth: int = 0) -> dict:
+    """Answer one piece, breaking it down again when the answer is half/failed.
+
+    Gopal's rule, applied per piece: a half answer means the model was too
+    weak for this piece, so split the piece into smaller pieces and give
+    them to the models (strongest FREE model first, with the full fallback
+    chain), then combine the sub-answers into a complete answer for this
+    piece. Repeats up to MAX_RETRY_DEPTH extra levels (3 levels total).
+    Returns a dict with subtask, model, result, complete, tried (distinct
+    model ids that attempted this piece, including sub-pieces) and depth.
+    If the piece is still incomplete at the depth limit, the result says
+    so plainly - which models tried, what is missing - instead of
+    inventing an answer.
+    """
+    capability = _needed_capability(piece)
+    model = _pick(capability, prefer_hosted=True)
+    if model is None:
+        model = _pick("chat", prefer_hosted=False) or decomposer
+    tried: list[str] = []
+    try:
+        text, used_id = _call(
+            model,
+            _memory_messages() + [
+                {"role": "system", "content": PLAIN_TEXT_ONLY},
+                {"role": "user", "content": piece}],
+            capability,
+        )
+        tried.append(used_id)
+    except ModelUnavailable as error:
+        text, used_id = f"(This part could not be answered: {error})", model["id"]
+        tried.append(model["id"])
+    if _is_complete(piece, text):
+        return {"subtask": piece, "model": used_id, "result": text,
+                "complete": True, "tried": tried, "depth": depth}
+
+    # Half/failed answer: break it down again and give the smaller pieces
+    # to the models, until it is complete or the depth limit is reached.
+    if depth < MAX_RETRY_DEPTH:
+        sub_pieces = _decompose_retry(piece, decomposer)
+        # Only recurse when the split actually produced smaller pieces.
+        if len(sub_pieces) >= 2 and all(s != piece for s in sub_pieces):
+            sub_results = []
+            sub_tried = list(tried)
+            for sub in sub_pieces:
+                sub_answer = _answer_piece(sub, decomposer, depth + 1)
+                sub_results.append(sub_answer)
+                for m in sub_answer["tried"]:
+                    if m not in sub_tried:
+                        sub_tried.append(m)
+            merged = "\n\n".join(
+                f"## {p['subtask']} ({p['model']})\n{p['result']}"
+                for p in sub_results
+            )
+            synthesizer = _pick("chat", prefer_hosted=True) or decomposer
+            try:
+                final, syn_id = _call(
+                    synthesizer,
+                    _memory_messages() + [
+                        {"role": "system", "content": PLAIN_TEXT_ONLY},
+                        {"role": "user",
+                         "content": RETRY_SYNTHESISE_PROMPT
+                                    + "\n\nOriginal piece: " + piece
+                                    + "\n\n" + merged}],
+                    "chat",
+                )
+                if syn_id not in sub_tried:
+                    sub_tried.append(syn_id)
+            except ModelUnavailable:
+                final, syn_id = merged, synthesizer["id"]
+            complete = _is_complete(piece, final)
+            if not complete:
+                final += (
+                    "\n\n(Incomplete after %d levels: models tried: %s. "
+                    "This part could not be fully answered for free yet.)"
+                    % (depth + 2, ", ".join(sub_tried)))
+            return {"subtask": piece, "model": syn_id, "result": final,
+                    "complete": complete, "tried": sub_tried,
+                    "depth": depth + 1}
+
+    # Depth limit reached (or the piece could not be split into smaller
+    # pieces): say so plainly instead of inventing an answer.
+    note = (
+        "\n\n(Incomplete after %d level(s): models tried: %s. This part "
+        "could not be fully answered for free yet.)"
+        % (depth + 1, ", ".join(tried)))
+    return {"subtask": piece, "model": used_id, "result": text + note,
+            "complete": False, "tried": tried, "depth": depth}
+
+
+def answer(question: str) -> dict:
+    """Answer flow: decompose -> route each piece -> synthesise one answer."""
+    decomposer = _pick("chat", prefer_hosted=True) or _pick("chat")
+    if decomposer is None:
+        return {
+            "answer": "No chat model is available. Start Ollama and pull a model, "
+                      "or add a hosted model in models.json with its key in .env.",
+            "model": None,
+            "parts": [],
+        }
+
+    pieces = _decompose(question, decomposer)
+
+    # Each piece goes through the quality gate: a half/failed answer is
+    # broken down again and retried (see _answer_piece) instead of being
+    # accepted. Parts carry complete/tried/depth so the UI and the final
+    # synthesis can show what was retried and what is still missing.
+    parts = []
+    for piece in pieces:
+        parts.append(_answer_piece(piece, decomposer, depth=0))
+
+    merged = "\n\n".join(
+        f"## {p['subtask']} ({p['model']})\n{p['result']}" for p in parts
+    )
+    synthesizer = _pick("chat", prefer_hosted=True) or decomposer
+    try:
+        final, used_id = _call(
+            synthesizer,
+            _memory_messages() + [
+                {"role": "system", "content": PLAIN_TEXT_ONLY},
+                {"role": "user",
+                 "content": SYNTHESISE_PROMPT + "\n\nOriginal question: " + question
+                            + "\n\n" + merged}],
+            "chat",
+        )
+    except ModelUnavailable:
+        final, used_id = merged, synthesizer["id"]
+
+    return {"answer": final, "model": used_id, "parts": parts}
+
+
+def _plan(task: str, planner: dict) -> list[dict]:
+    """Break a task into an ordered plan (model first, one-step fallback)."""
+    try:
+        reply, _ = _call(
+            planner,
+            _memory_messages() + [
+                {"role": "user",
+                 "content": PLAN_PROMPT + "\n" + _os_note()
+                            + "\n\nTask: " + task}],
+            "chat",
+        )
+        plan = _parse_json_array(reply)
+        steps = []
+        for item in (plan or [])[:MAX_PLAN_STEPS]:
+            if not isinstance(item, dict) or not str(item.get("step", "")).strip():
+                continue
+            tool = str(item.get("tool", "decide"))
+            args = item.get("args") if isinstance(item.get("args"), dict) else {}
+            steps.append({"step": str(item["step"]).strip(),
+                          "tool": tool, "args": args})
+        if steps:
+            return steps
+    except ModelUnavailable:
+        pass
+    return [{"step": task, "tool": "decide", "args": {}}]
+
+
+def _decide_tool(step_text: str, context: str) -> dict | None:
+    """Ask the best-suited model to turn a plan step into one tool call.
+
+    Returns {"tool": ..., "args": {...}} or None when it could not decide.
+    Reuses the agent loop's JSON format so the result plugs straight into
+    the same tool table.
+    """
+    from agent import _parse_step
+
+    model = _pick(_needed_capability(step_text), prefer_hosted=True)
+    if model is None:
+        model = _pick("chat", prefer_hosted=False)
+    if model is None:
+        return None
+    prompt = (
+        _os_note() + "\n"
+        "You are deciding ONE tool call for this plan step. Reply with exactly "
+        "one JSON object: {\"thought\": \"one short sentence\", \"tool\": "
+        "\"<name>\", \"args\": {...}} or, if the step cannot be done, "
+        "{\"thought\": \"...\", \"tool\": \"final\", \"args\": {\"answer\": "
+        "\"why it cannot be done\"}}. Tool names and args:\n"
+        "- run_shell: {\"command\": \"the shell command\"} (workspace folder)\n"
+        "- read_file: {\"path\": \"relative/path.txt\"}\n"
+        "- write_file: {\"path\": \"relative/path.txt\", \"content\": \"...\"}\n"
+        "- list_dir: {\"path\": \"relative/folder\"}\n"
+        "- browser_open: {\"url\": \"https://example.com\"}\n"
+        "- browser_read: {}\n"
+        "- browser_click: {\"selector\": \"text=Sign in\"}\n"
+        "- browser_type: {\"selector\": \"input[name=q]\", \"text\": \"...\"} "
+        "(never into password fields)\n"
+        "- browser_screenshot: {\"name\": \"page.png\"}\n"
+        "Never plan a step that asks for, stores, or types a password.\n\n"
+        f"Plan step: {step_text}\n\nContext so far:\n{context}"
+    )
+    for _ in range(MAX_DECIDE_TRIES):
+        try:
+            reply, _ = _call(
+                model,
+                [{"role": "user", "content": prompt}],
+                _needed_capability(step_text),
+            )
+        except ModelUnavailable:
+            return None
+        parsed = _parse_step(reply)
+        if parsed and parsed.get("tool"):
+            return parsed
+    return None
+
+
+# Models sometimes guess a near-miss argument name ("cmd" for run_shell).
+# Map the common wrong names to the real ones so a plan step does not die
+# on a naming guess. The planner prompt now also lists the exact names.
+_ARG_ALIASES = {
+    "run_shell": {"cmd": "command", "command_line": "command",
+                  "shell_command": "command"},
+    "read_file": {"file": "path", "filepath": "path", "filename": "path",
+                  "relative": "path"},
+    "write_file": {"file": "path", "filepath": "path", "filename": "path",
+                   "relative": "path"},
+    "list_dir": {"file": "path", "filepath": "path", "relative": "path"},
+    "browser_open": {"link": "url", "href": "url"},
+}
+
+
+def _run_tool(tool_name: str, args: dict) -> str:
+    """Run one tool from the shared table, reporting bad calls plainly."""
+    if tool_name not in TOOLS:
+        return f"Unknown tool: {tool_name}"
+    aliases = _ARG_ALIASES.get(tool_name, {})
+    args = {aliases.get(k, k): v for k, v in args.items()}
+    try:
+        return TOOLS[tool_name](**args)
+    except TypeError:
+        return f"Bad arguments for {tool_name}: {args}"
+
+
+def _replan_step(step_text: str, context: str, planner: dict) -> list[dict]:
+    """Break one failed step into 2-4 smaller steps (model first, [] fallback).
+
+    Used by the half-answer rule for tasks: a step whose result was half or
+    useless is split into smaller steps that are easy enough to run on
+    their own, instead of giving up after one failure.
+    """
+    try:
+        reply, _ = _call(
+            planner,
+            _memory_messages() + [
+                {"role": "user",
+                 "content": RETRY_PLAN_PROMPT + "\n" + _os_note()
+                            + "\n\nStep to break down: " + step_text
+                            + "\n\nContext so far:\n" + context}],
+            "chat",
+        )
+        plan = _parse_json_array(reply)
+        steps = []
+        for item in (plan or [])[:4]:
+            if not isinstance(item, dict) or not str(item.get("step", "")).strip():
+                continue
+            tool = str(item.get("tool", "decide"))
+            args = item.get("args") if isinstance(item.get("args"), dict) else {}
+            steps.append({"step": str(item["step"]).strip(),
+                          "tool": tool, "args": args})
+        if steps:
+            return steps
+    except ModelUnavailable:
+        pass
+    return []
+
+
+def _execute_step(item: dict, number, planner: dict, visible: bool,
+                  depth: int, steps: list, context_lines: list):
+    """Run one plan step, breaking it down again when the result is half/failed.
+
+    Appends the step (and any sub-steps) to `steps` and `context_lines`.
+    Returns (result, blocked_note): blocked_note is a string when the run
+    must stop (login/OTP/decision/payment, or a step that cannot be done),
+    else None. depth 0 is a top-level plan step; each retry adds one level,
+    up to MAX_RETRY_DEPTH extra levels (3 levels total). A step blocked as
+    destructive ("Blocked:") is never retried - the blocklist still applies.
+    """
+    step_text = item["step"]
+    tool_name = item["tool"]
+    args = item["args"]
+    thought = ""
+
+    # Visible terminal: shell steps run in a real window the user watches.
+    if visible and tool_name == "run_shell":
+        tool_name = "run_shell_visible"
+
+    if tool_name == "decide":
+        decided = _decide_tool(step_text, "\n".join(context_lines))
+        if decided is None:
+            result = "Could not decide how to do this step."
+            tool_name, args = "decide", {}
+        elif decided.get("tool") == "final":
+            result = decided.get("args", {}).get("answer", "Step cannot be done.")
+            tool_name, args = "decide", {}
+            thought = decided.get("thought", "")
+            steps.append({"step": number, "thought": thought, "tool": tool_name,
+                          "args": args, "result": result[:2000]})
+            context_lines.append(f"Step {number}: {step_text} -> {result}")
+            return result, result
+        else:
+            thought = decided.get("thought", "")
+            tool_name, args = decided["tool"], decided.get("args", {})
+            result = _run_tool(tool_name, args)
+    else:
+        result = _run_tool(tool_name, args)
+
+    steps.append({"step": number, "thought": thought, "tool": tool_name,
+                  "args": args, "result": result[:2000]})
+    context_lines.append(f"Step {number}: {step_text} -> {result}")
+
+    lowered = result.lower()
+    if any(word in lowered for word in
+           ("login", "password", "one-time code", "otp", "payment",
+            "sign in", "human decision", "needs you")):
+        blocked = (
+            "Stopped at step %s: the task looks blocked - %s. "
+            "Tell me how to proceed." % (number, result.strip()[:300])
+        )
+        return result, blocked
+
+    # Half/failed result: break the step into smaller steps and retry them
+    # with the models' help, instead of giving up after one failure.
+    # Never retry a step the safety blocklist refused.
+    if (not _is_complete(step_text, result)
+            and "blocked:" not in lowered
+            and depth < MAX_RETRY_DEPTH):
+        sub_steps = _replan_step(step_text, "\n".join(context_lines), planner)
+        if len(sub_steps) >= 2 and all(
+                s.get("step") != step_text for s in sub_steps):
+            sub_results = []
+            sub_blocked = None
+            for i, sub in enumerate(sub_steps, start=1):
+                sub_result, sub_blocked = _execute_step(
+                    sub, "%s.%d" % (number, i), planner, visible,
+                    depth + 1, steps, context_lines)
+                sub_results.append(sub_result)
+                if sub_blocked:
+                    break
+            combined = "\n".join(sub_results)
+            context_lines.append(
+                "Step %s retried as %d smaller steps -> %s"
+                % (number, len(sub_steps), combined[:500]))
+            return combined, sub_blocked
+
+    return result, None
+
+
+def task(task_text: str, visible: bool = False) -> dict:
+    """Task flow: plan with the strongest model, execute step by step.
+
+    visible=True runs every shell step in a real terminal window the user
+    can watch (run_shell_visible) instead of the hidden run_shell.
+    """
+    planner = _pick("chat", prefer_hosted=True) or _pick("chat")
+    if planner is None:
+        return {
+            "answer": "No chat model is available. Start Ollama and pull a model, "
+                      "or add a hosted model in models.json with its key in .env.",
+            "model": None,
+            "steps": [],
+        }
+
+    plan = _plan(task_text, planner)
+    steps = []
+    context_lines = []
+    blocked_note = None
+
+    # Each step runs through the quality gate (_execute_step): a half/failed
+    # result is broken into smaller steps and retried (up to the depth
+    # limit) instead of giving up after one failure. Login/OTP/decision/
+    # payment still stop the run and ask the user.
+    for number, item in enumerate(plan, start=1):
+        result, blocked = _execute_step(
+            item, str(number), planner, visible, 0, steps, context_lines)
+        if blocked:
+            blocked_note = blocked
+            break
+
+        # Same tool call failing twice in a row means this step is stuck:
+        # note it and move on instead of burning the plan on repeats.
+        if len(steps) >= 2:
+            prev, cur = steps[-2], steps[-1]
+            same_call = (prev["tool"] == cur["tool"]
+                         and json.dumps(prev["args"], sort_keys=True)
+                         == json.dumps(cur["args"], sort_keys=True))
+            failed = ("blocked" in cur["result"].lower()
+                      or "timed out" in cur["result"].lower())
+            if same_call and failed:
+                context_lines.append(f"Step {number}: same failing call, moving on.")
+
+    summary_source = "\n".join(context_lines) or "(no steps ran)"
+    try:
+        final, used_id = _call(
+            planner,
+            _memory_messages() + [
+                {"role": "system", "content": PLAIN_TEXT_ONLY},
+                {"role": "user",
+                 "content": SUMMARISE_PROMPT + "\n\nTask: " + task_text
+                            + "\n\n" + summary_source}],
+            "chat",
+        )
+    except ModelUnavailable:
+        final, used_id = (
+            "## " + task_text + "\n" + summary_source, planner["id"])
+
+    if blocked_note:
+        final += "\n\n" + blocked_note
+    return {"answer": final, "model": used_id, "steps": steps}
