@@ -99,7 +99,11 @@ RESEARCH_NOTE = (
     "to search GitHub when a site has no GitHub link at all, "
     "search_docker_hub for Docker images, search_pypi for a Python "
     "package, search_npm for a Node package, search_huggingface for an "
-    "AI model, search_stackoverflow for an error or how-to question. "
+    "AI model, search_stackoverflow for an error or how-to question, "
+    "latest_github_release for the exact latest release tag of a public "
+    "GitHub repo (use it whenever the task asks for the latest version "
+    "of a tool or project — never guess a version from web search "
+    "snippets). "
     "Pass what you found into the answer or the plan. Your own workspace "
     "folder is NEVER the project repo: if you cannot find the repo, say "
     "so plainly and list what you tried, instead of reading your own "
@@ -148,7 +152,7 @@ Each step is one JSON object with these keys:
           web_search, read_github_repo, find_github_link,
           list_github_repos, search_github_repos, search_docker_hub,
           search_pypi, search_npm, search_huggingface, search_stackoverflow,
-          research_all,
+          latest_github_release, research_all,
           or "decide" when the exact tool call needs a model to decide it
           at run time (for example when the next command depends on the
           previous step's output),
@@ -175,9 +179,10 @@ Use EXACTLY these argument names (a wrong name makes the call fail):
   - search_npm: {"package": "package name"}
   - search_huggingface: {"query": "model name"}
   - search_stackoverflow: {"query": "error or question"}
+  - latest_github_release: {"repo": "owner/repo or a GitHub URL"}
   - research_all: {"query": "the topic"}
 Reply with ONLY a JSON array of such objects, nothing else.
-Research first: if the task mentions a website, project, repo, package, Docker image, AI model, or an error, make the FIRST step a research step (research_all, or the specific tool) and use what it finds in the later steps. Do not guess when a real source exists. If a website link is given, trace it to its GitHub repo with find_github_link and read that repo too. If the site links only to a GitHub profile, list that user's repos with list_github_repos and pick the repo matching the site; if the site has no GitHub link at all, search GitHub with search_github_repos. Your own workspace folder is NEVER the project repo: if you cannot find the repo, say so plainly and list what you tried, instead of reading your own workspace files as if they were the project.
+Research first: if the task mentions a website, project, repo, package, Docker image, AI model, or an error, make the FIRST step a research step (research_all, or the specific tool) and use what it finds in the later steps. Do not guess when a real source exists. If the task asks for the latest version of a tool or project, use latest_github_release on its GitHub repo for the exact tag — never guess a version from web search snippets. If a website link is given, trace it to its GitHub repo with find_github_link and read that repo too. If the site links only to a GitHub profile, list that user's repos with list_github_repos and pick the repo matching the site; if the site has no GitHub link at all, search GitHub with search_github_repos. Your own workspace folder is NEVER the project repo: if you cannot find the repo, say so plainly and list what you tried, instead of reading your own workspace files as if they were the project.
 Never plan a step that asks for, stores, or types a password. If the task
 needs a login, use vault_login with the site name - it only works for
 logins already saved in the vault. If no login is saved for that site, put
@@ -752,9 +757,44 @@ def _url_research_context(task: str) -> str:
     )
 
 
+def _version_research_context(task: str) -> str:
+    """Fetch the exact latest release for "latest version" tasks, in Python.
+
+    The planner model often picks a generic web_search instead of
+    latest_github_release, and web snippets rarely carry the exact
+    version number — so that piece comes back missing. Doing the lookup
+    here guarantees the plan sees the exact tag up front and can use it
+    directly instead of re-searching. Returns "" when the task does not
+    ask for a latest version/release, or the lookup finds nothing.
+    """
+    lowered = task.lower()
+    if "latest" not in lowered or (
+        "version" not in lowered and "release" not in lowered
+    ):
+        return ""
+    try:
+        import research
+    except Exception:  # noqa: BLE001 - research must never break planning
+        return ""
+    try:
+        slug = research._top_repo_for_query(task)
+        if not slug:
+            return ""
+        found = research.latest_github_release(slug)
+    except Exception:  # noqa: BLE001 - a failed lookup is not fatal
+        return ""
+    if not found or "Could not" in found or "Could not find" in found:
+        return ""
+    return (
+        "\n\nLIVE LATEST RELEASE (done before planning — use this exact "
+        "version number in the answer, do not re-search for it):\n" + found
+    )
+
+
 def _plan(task: str, planner: dict) -> list[dict]:
     """Break a task into an ordered plan (model first, one-step fallback)."""
     task_with_trace = task + _url_research_context(task)
+    task_with_trace = task_with_trace + _version_research_context(task)
     try:
         reply, _ = _call(
             planner,

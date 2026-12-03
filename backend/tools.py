@@ -344,6 +344,7 @@ TOOLS = {
     "search_npm": lambda package: _research("search_npm", package=package),
     "search_huggingface": lambda query, max_results=5: _research("search_huggingface", query=query, max_results=max_results),
     "search_stackoverflow": lambda query, max_results=5: _research("search_stackoverflow", query=query, max_results=max_results),
+    "latest_github_release": lambda repo: _research("latest_github_release", repo=repo),
     "research_all": lambda query: _research("research_all", query=query),
 }
 
@@ -380,7 +381,7 @@ def _research(function: str, **kwargs):
     return getattr(research, function)(**kwargs)
 
 
-TOOL_HELP = """You have twenty-three tools. Reply with exactly one JSON object per step:
+TOOL_HELP = """You have twenty-four tools. Reply with exactly one JSON object per step:
 {"thought": "one short sentence", "tool": "<name>", "args": {...}}
 or, when you are done, {"thought": "...", "tool": "final", "args": {"answer": "your reply"}}.
 Tool names and their args:
@@ -406,9 +407,10 @@ Tool names and their args:
 - search_npm: {"package": "package name"} (looks up a Node package on npm)
 - search_huggingface: {"query": "model name"} (searches Hugging Face models)
 - search_stackoverflow: {"query": "error or question"} (searches Stack Overflow)
+- latest_github_release: {"repo": "owner/repo or a GitHub URL"} (returns the EXACT latest release tag + date of a PUBLIC GitHub repo — use it when a task asks for the latest version of a tool or project, e.g. "latest Ollama version" → ollama/ollama; never guess a version from web search snippets)
 - research_all: {"query": "the topic"} (searches web + GitHub + Docker + Hugging Face + Stack Overflow at once)
 Never run destructive commands. Keep files inside the workspace folder.
 Writing files: write_file REPLACES the whole file, so write the FULL report in ONE write_file call. To add another section later, use append_file - a second write_file would destroy what you already wrote. Never write a placeholder (like "content will be generated" or "<Report content...>") - always write the real content you gathered. If a write is refused because it would destroy a larger file, read the file first, then write the full content again.
-Research first: before answering a question or doing a task that mentions a website, project, repo, package, image, model, or error, search for it (web_search, read_github_repo, find_github_link, list_github_repos, search_github_repos, search_docker_hub, search_pypi, search_npm, search_huggingface, search_stackoverflow, or research_all) and use what you find. Do not guess when a real source exists. If a website link is given, trace it to its GitHub repo with find_github_link and read that repo too - the website may be wrong or outdated. If the site links only to a GitHub profile, use list_github_repos on that username and pick the repo whose name, description or homepage matches the site. If the site has no GitHub link at all, use search_github_repos with the project/site name and distinctive words from the site. Your own workspace folder is NEVER the project repo: if you cannot find the repo, say so plainly and list what you tried, instead of reading your own workspace files as if they were the project.
+Research first: before answering a question or doing a task that mentions a website, project, repo, package, image, model, or error, search for it (web_search, read_github_repo, find_github_link, list_github_repos, search_github_repos, search_docker_hub, search_pypi, search_npm, search_huggingface, search_stackoverflow, latest_github_release, or research_all) and use what you find. Do not guess when a real source exists. When the task asks for the latest version of a tool or project, call latest_github_release on its GitHub repo for the exact tag — never guess a version from web search snippets. If a website link is given, trace it to its GitHub repo with find_github_link and read that repo too - the website may be wrong or outdated. If the site links only to a GitHub profile, use list_github_repos on that username and pick the repo whose name, description or homepage matches the site. If the site has no GitHub link at all, use search_github_repos with the project/site name and distinctive words from the site. Your own workspace folder is NEVER the project repo: if you cannot find the repo, say so plainly and list what you tried, instead of reading your own workspace files as if they were the project.
 Logins: to log in to a website, use vault_login with the site name - it only works for logins already saved in the vault. If no login is saved for that site, stop and tell the user to save it in the Saved Logins section. Never ask for, store, or type a password yourself, and never type into a password field.
 Visible terminal: use run_shell_visible (not run_shell) when the user asks to see the command run in the terminal, or when the task says "visible", "show me", or "on the terminal"."""
