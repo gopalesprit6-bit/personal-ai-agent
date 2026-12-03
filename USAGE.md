@@ -309,3 +309,32 @@ provider's site and add it with "Add API key". "Free" changes
 constantly, so every candidate carries its source and the date it was
 found. The report lives in data/discovered-models.json
 (GET /api/discovered-models).
+
+## 17. Answer style: cybersecurity-focused, brief, code-heavy (all models)
+
+Every model, in every mode (Chat, Team, Agent, Orchestrate), now answers
+with the same fixed style, defined once in `backend/style.py`:
+
+- **First extract the constraints** — what was asked, what is off-limits,
+  what environment (OS, tools, lab vs production).
+- **Security lens on everything** — threat model, what can go wrong, safe
+  handling, least privilege. Security-first, but a legitimate lab or
+  learning task is never refused; the safe way to do it is given instead.
+- **Concise, actionable, code-heavy** — short sentences; code, commands
+  and configs in fenced code blocks with the language tagged. No long
+  intros, no filler, no apologies.
+- **Draft → Critique → Refine** — draft the answer, critique it for
+  correctness, completeness and any unsafe command or security mistake,
+  then refine. Only the refined answer is shown.
+- **Only the user's own systems** — work happens on their own machines
+  and systems they are explicitly authorised to test (their labs,
+  TryHackMe rooms, their own sites). Never a live site or system that
+  is not theirs.
+
+**Routing is by role, not by brand.** A fast general model triages the
+query and goes to the source; the strongest code-capable model does the
+deep technical execution. The capability router already picks this way
+(chat pieces → fast hosted chat model, code pieces → best code-capable
+model). GPT and Claude are not connected (no keys in `.env`), so they
+are never promised; adding their keys via "Add API key" makes them
+eligible for those roles automatically.

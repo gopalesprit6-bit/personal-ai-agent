@@ -9,6 +9,7 @@ import json
 from providers import ModelUnavailable, chat_text
 from registry import find_model
 from router import needed_capability
+from style import ANSWER_STYLE, STYLE_SHORT
 
 SPLIT_PROMPT = """Split the task below into 2 to 5 self-contained sub-tasks that can
 be worked on independently. Reply with ONLY a JSON array of strings, nothing else.
@@ -45,7 +46,7 @@ def _split_task(task: str, splitter: dict) -> list[str]:
 
 def _run_part(model: dict, subtask: str) -> str:
     try:
-        return chat_text(model, subtask)
+        return chat_text(model, subtask, system=STYLE_SHORT)
     except ModelUnavailable as error:
         return f"(Could not run this part: {error})"
 
@@ -97,7 +98,7 @@ def run(task: str) -> dict:
         )
     )
     try:
-        final = chat_text(splitter, merge_prompt)
+        final = chat_text(splitter, merge_prompt, system=ANSWER_STYLE)
     except ModelUnavailable as error:
         final = "\n\n".join(
             f"## {p['subtask']} ({p['model']})\n{p['result']}" for p in done_parts

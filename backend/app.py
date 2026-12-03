@@ -33,6 +33,7 @@ import history
 import memory as agent_memory
 import model_discovery
 import orchestrator
+from style import ANSWER_STYLE
 import team as team_mode
 import vault
 from providers import ModelUnavailable, chat
@@ -159,8 +160,10 @@ def _do_chat(message: str, model_id: str | None) -> dict:
     try:
         messages = []
         memory_block = agent_memory.system_block()
+        system = ANSWER_STYLE
         if memory_block:
-            messages.append({"role": "system", "content": memory_block})
+            system += "\n\n" + memory_block
+        messages.append({"role": "system", "content": system})
         messages.append({"role": "user", "content": message})
         answer = chat(entry, messages)
     except ModelUnavailable as error:

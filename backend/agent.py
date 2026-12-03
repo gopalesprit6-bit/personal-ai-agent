@@ -12,6 +12,7 @@ import json
 import memory as agent_memory
 from providers import ModelUnavailable
 from registry import find_model
+from style import ANSWER_STYLE
 from tools import TOOL_HELP, TOOLS
 
 MAX_STEPS = 25
@@ -31,7 +32,7 @@ SYSTEM_PROMPT = (
     "exactly what is needed. To log in, use vault_login with the site name "
     "(it only works for logins already saved in the vault). Never guess at "
     "a password or code, and never repeat a step that just failed the same "
-    "way.\n" + TOOL_HELP
+    "way.\n" + TOOL_HELP + "\n\n" + ANSWER_STYLE
 )
 
 

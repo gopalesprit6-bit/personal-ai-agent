@@ -58,6 +58,7 @@ import re
 import memory as agent_memory
 from providers import ModelUnavailable, chat
 from registry import available_models
+from style import ANSWER_STYLE, STYLE_SHORT
 from router import CODE_WORDS, VISION_WORDS
 from team import _heuristic_split
 from tools import TOOLS
@@ -132,7 +133,10 @@ PLAIN_TEXT_ONLY = (
 DECOMPOSE_PROMPT = """Split the question below into 2 to 6 smaller sub-questions
 that together cover the whole question. Each sub-question must be
 self-contained (someone answering only that sub-question should not need
-the others). Reply with ONLY a JSON array of strings, nothing else.
+the others). First extract the constraints from the question (what is
+asked, what is off-limits, what environment) and keep every sub-question
+tied to them. View each piece through a security lens: threat model, what
+can go wrong, safe handling. Reply with ONLY a JSON array of strings, nothing else.
 Example: ["What is X?", "How does X work?", "What are the drawbacks of X?"]"""
 
 SYNTHESISE_PROMPT = """Combine the sub-answers below into ONE systematic,
@@ -141,7 +145,13 @@ and a logical order. Keep every fact from the sub-answers, resolve any
 contradictions by saying which answer is more likely and why, and do not
 invent new facts. If a sub-answer is missing or failed, say so instead
 of guessing. Do NOT apologise, do NOT say sorry, and do NOT say you cannot
-answer — give the answer from the sub-answers you were given."""
+answer — give the answer from the sub-answers you were given.
+
+Style: concise, actionable, security-first, code-heavy. Put code and
+commands in fenced code blocks with the language tagged. Apply the
+Draft → Critique → Refine loop: draft from the sub-answers, critique it
+for correctness, completeness and any unsafe command or security mistake,
+then refine — only the refined answer is returned."""
 
 PLAN_PROMPT = """Break the task below into an ordered plan of at most %d steps.
 Each step is one JSON object with these keys:
@@ -205,7 +215,11 @@ logins already saved in the vault. If no login is saved for that site, put
 exactly one step with tool "decide" whose step text says the login needs
 to be saved first, and stop the plan there. If the task needs a one-time
 code, a human decision, or a payment, put exactly one step with tool
-"decide" whose step text says what is needed, and stop the plan there.""" % MAX_PLAN_STEPS
+"decide" whose step text says what is needed, and stop the plan there.
+Security-first planning: prefer read-only checks before any change, and
+never plan an attack step against a system the user does not own or is
+not explicitly authorised to test (their own machines, their labs,
+TryHackMe rooms).""" % MAX_PLAN_STEPS
 
 SUMMARISE_PROMPT = """Write a systematic summary of this finished task.
 Use clear headings: what was asked, what was done (step by step with the
@@ -218,7 +232,9 @@ When the task was solved on the user's own browser tab (a question he was
 stuck on, a page he could not use), add a final section "Seekhne ke liye"
 that teaches him how it was done: each step again, but this time explain
 WHAT was done, WHY it was needed, and the one concept to remember from it,
-so he can solve the next similar question himself without getting stuck."""
+so he can solve the next similar question himself without getting stuck.
+Keep the direct answer at the end brief, actionable and code-heavy:
+commands and code in fenced code blocks, no filler."""
 
 # Prompts used when a piece/step was half-answered or failed and has to be
 # broken down AGAIN (Gopal's rule). The pieces must get SMALLER and SIMPLER
@@ -237,7 +253,13 @@ sub-answers into ONE complete answer to the original question. Use clear
 headings. Keep every fact from the sub-answers and do not invent new
 facts. If some part is still missing, say exactly what is missing instead
 of guessing. Do NOT apologise, do NOT say sorry, and do NOT say you cannot
-answer — give the complete answer from the sub-answers you were given."""
+answer — give the complete answer from the sub-answers you were given.
+
+Style: concise, actionable, security-first, code-heavy. Put code and
+commands in fenced code blocks with the language tagged. Apply the
+Draft → Critique → Refine loop: draft from the sub-answers, critique it
+for correctness, completeness and any unsafe command or security mistake,
+then refine — only the refined answer is returned."""
 
 RETRY_PLAN_PROMPT = """Break the single step below into 2 to 4 SMALLER, SIMPLER
 steps that together do the same job. Each step must be easy enough to run
@@ -543,7 +565,8 @@ def _answer_piece(piece: str, decomposer: dict, depth: int = 0) -> dict:
         text, used_id = _call(
             model,
             _memory_messages() + [
-                {"role": "system", "content": PLAIN_TEXT_ONLY},
+                {"role": "system",
+                 "content": PLAIN_TEXT_ONLY + " " + STYLE_SHORT},
                 {"role": "user", "content": piece}],
             capability,
         )
