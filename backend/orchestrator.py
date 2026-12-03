@@ -49,6 +49,25 @@ piece is still incomplete after that, the final answer says so plainly -
 which models tried, what is missing - instead of inventing an answer.
 Only free models are ever used: the registry holds free tiers only
 (Groq free, Gemini free, Venice unfunded, local Ollama).
+
+Router-Executor-Critic-Refiner (3 Dec 2026): a pasted design asked for
+Router (GPT-4o-mini) -> Executor (Claude 3.5 Sonnet) -> Critic (GPT-4o)
+-> Refiner (Claude 3.5 Sonnet). Those exact models are NOT available:
+GPT-4o / GPT-4o-mini need a paid OpenAI key and Claude 3.5 Sonnet needs
+a paid Anthropic key, and neither key is in .env (free-only rule). The
+architecture IS implemented, with the free equivalents we already have,
+by ROLE not by brand: Router = fastest hosted chat model (Groq
+gpt-oss-20b) extracting domain/constraints/security focus/complexity as
+JSON; Executor = strongest free code model (Groq gpt-oss-120b) via the
+existing decompose -> pieces -> synthesise flow; Critic = a DIFFERENT
+strong model (Gemini 3.5 Flash first, then Nemotron 3 Ultra) reviewing
+the final answer for security gaps, verbosity and code errors as a JSON
+list of issues; Refiner = the executor model rewriting the answer
+addressing the issues. The critic runs once, only on answers long
+enough to be worth checking; any critic/refiner failure never breaks
+the answer - the draft stands. Adding an OpenAI or Anthropic key via
+"Add API key" makes GPT-4o / Claude eligible for these roles
+automatically through the normal capability router.
 """
 
 import json
@@ -685,6 +704,170 @@ def _research_context(question: str) -> str:
     )
 
 
+# ---------------------------------------------------------------------------
+# Router-Executor-Critic-Refiner pipeline (see module docstring).
+# ---------------------------------------------------------------------------
+
+_ROUTER_PROMPT = """Analyze the following user request for a software engineering or cybersecurity task.
+Extract:
+1. 'domain': The specific tech stack (e.g., Python, K8s, SQL, React).
+2. 'constraints': Any specific requirements (e.g., 'must be stateless', 'low latency').
+3. 'security_focus': What security aspect is most relevant (e.g., 'auth', 'data_integrity', 'network_security').
+4. 'complexity': 'low', 'medium', or 'high'.
+
+Return ONLY a JSON object.
+
+User Request: "{question}"
+"""
+
+_ROUTER_FALLBACK = {"domain": "general", "constraints": "none",
+                    "security_focus": "general", "complexity": "medium"}
+
+
+def _parse_json_object(text: str) -> dict | None:
+    """Pull a JSON object out of a model reply, or None when there is none."""
+    start = text.find("{")
+    end = text.rfind("}")
+    if start == -1 or end == -1 or end <= start:
+        return None
+    try:
+        value = json.loads(text[start:end + 1])
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _route_context(question: str, router_entry: dict) -> dict:
+    """Router step: extract domain/constraints/security focus/complexity
+    as JSON with the fast model. Falls back to a generic context when the
+    model fails or the reply is not JSON (same fallback as the design)."""
+    try:
+        text, _ = _call(
+            router_entry,
+            _memory_messages() + [
+                {"role": "system", "content": PLAIN_TEXT_ONLY},
+                {"role": "user",
+                 "content": _ROUTER_PROMPT.format(question=question)},
+            ],
+            "chat",
+        )
+    except Exception:
+        return dict(_ROUTER_FALLBACK)
+    parsed = _parse_json_object(text)
+    if not isinstance(parsed, dict):
+        return dict(_ROUTER_FALLBACK)
+    return {key: parsed.get(key, _ROUTER_FALLBACK[key])
+            for key in _ROUTER_FALLBACK}
+
+
+_CRITIC_PREFERENCE = (
+    "gemini-3.5-flash",
+    "nvidia/nemotron-3-ultra-550b-a55b",
+    "gemini-3.5-flash-lite",
+    "openai/gpt-oss-120b",
+)
+
+
+def _pick_critic(exclude_id: str | None) -> dict | None:
+    """A strong chat model DIFFERENT from the synthesiser, so the critique
+    is an independent check. Falls back to any other hosted chat model."""
+    usable = [m for m in available_models()
+              if m.get("available") and "chat" in m.get("capabilities", [])
+              and m["id"] != exclude_id]
+    if not usable:
+        return None
+    by_id = {m["id"]: m for m in usable}
+    for model_id in _CRITIC_PREFERENCE:
+        if model_id in by_id:
+            return by_id[model_id]
+    hosted = [m for m in usable if m.get("provider") != "ollama"]
+    return hosted[0] if hosted else usable[0]
+
+
+_CRITIQUE_PROMPT = """Act as a Senior Security Engineer and DevOps Lead. Critique the following AI response to a user's query.
+
+User Query: "{question}"
+
+AI Draft Response:
+{draft}
+
+Check for:
+1. Security Vulnerabilities: Does the code/config have any OWASP Top 10 risks?
+2. Verbosity: Is there any fluff or unnecessary explanation?
+3. Correctness: Is the code syntactically correct and logically sound?
+4. DevOps Best Practices: Is it production-ready?
+
+Return a JSON array of strings. Each string should be a specific, actionable issue.
+If the response is perfect, return an empty array [].
+"""
+
+
+def _critique_answer(question: str, draft: str, exclude_id: str | None) -> list:
+    """Critic step: an independent model reviews the final answer.
+    Returns a list of issues (empty when perfect, or when the critic
+    fails - a failed critic must never block the answer)."""
+    critic = _pick_critic(exclude_id)
+    if critic is None:
+        return []
+    try:
+        text, _ = _call(
+            critic,
+            _memory_messages() + [
+                {"role": "system", "content": PLAIN_TEXT_ONLY},
+                {"role": "user",
+                 "content": _CRITIQUE_PROMPT.format(question=question, draft=draft)},
+            ],
+            "chat",
+        )
+    except Exception:
+        return []
+    issues = _parse_json_array(text)
+    if not issues:
+        return []
+    return [i for i in issues if isinstance(i, str) and i.strip()]
+
+
+_REFINE_PROMPT = """Original User Query: "{question}"
+
+Previous Draft:
+{draft}
+
+A Senior Engineer identified these issues with the draft:
+{issues_text}
+
+Rewrite the response to address these issues. Maintain the original concise, security-first tone. Do not include the issues list in your final output.
+"""
+
+
+def _refine_answer(question: str, draft: str, issues: list,
+                   refiner_entry: dict) -> str | None:
+    """Refiner step: the executor model rewrites the draft addressing the
+    critic's issues. Returns None when the rewrite fails, so the caller
+    keeps the draft."""
+    issues_text = "\n".join(f"- {issue}" for issue in issues)
+    try:
+        text, _ = _call(
+            refiner_entry,
+            _memory_messages() + [
+                {"role": "system",
+                 "content": PLAIN_TEXT_ONLY + " " + ANSWER_STYLE},
+                {"role": "user",
+                 "content": _REFINE_PROMPT.format(
+                     question=question, draft=draft,
+                     issues_text=issues_text)},
+            ],
+            "chat",
+        )
+    except Exception:
+        return None
+    return text.strip() or None
+
+
+# Answers shorter than this skip the critic - a direct one-line answer
+# does not need a review round.
+_CRITIQUE_MIN_LENGTH = 300
+
+
 def answer(question: str) -> dict:
     """Answer flow: research -> decompose -> route each piece -> synthesise one answer."""
     decomposer = _pick("chat", prefer_hosted=True) or _pick("chat")
@@ -694,9 +877,25 @@ def answer(question: str) -> dict:
                       "or add a hosted model in models.json with its key in .env.",
             "model": None,
             "parts": [],
+            "critique_issues": [],
+            "refined": False,
         }
 
     research_context = _research_context(question)
+
+    # Router step: the fast model extracts the question's domain,
+    # constraints, security focus and complexity as JSON. The synthesiser
+    # (executor) gets it as context; a failed router just means generic
+    # context, never a failed answer.
+    router_context = _route_context(question, decomposer)
+    router_block = (
+        "\n\nRouter analysis (fast model): domain="
+        + str(router_context["domain"])
+        + "; constraints=" + str(router_context["constraints"])
+        + "; security_focus=" + str(router_context["security_focus"])
+        + "; complexity=" + str(router_context["complexity"])
+    )
+
     pieces = _decompose(question + research_context, decomposer)
 
     # Each piece goes through the quality gate: a half/failed answer is
@@ -718,7 +917,7 @@ def answer(question: str) -> dict:
                 {"role": "system", "content": PLAIN_TEXT_ONLY},
                 {"role": "user",
                  "content": SYNTHESISE_PROMPT + "\n\nOriginal question: " + question
-                            + research_context
+                            + research_context + router_block
                             + "\n\n" + merged}],
             "chat",
         )
@@ -747,7 +946,7 @@ def answer(question: str) -> dict:
                                     "complete answer to the original question. "
                                     "If a part is missing, say exactly what is "
                                     "missing.\n\nOriginal question: " + question
-                                    + research_context
+                                    + research_context + router_block
                                     + "\n\n" + merged}],
                     "chat",
                 )
@@ -761,7 +960,35 @@ def answer(question: str) -> dict:
             except ModelUnavailable:
                 final = merged
 
-    return {"answer": final, "model": used_id, "parts": parts}
+    # Router-Executor-Critic-Refiner, final step: the finished answer gets
+    # ONE independent critique pass by a DIFFERENT strong model, and ONE
+    # rewrite when the critic finds real issues. Short direct answers skip
+    # the critic. A critic/refiner failure never breaks the answer - the
+    # draft stands, and the result still says what was (not) refined.
+    critique_issues: list = []
+    refined = False
+    if len(final) >= _CRITIQUE_MIN_LENGTH:
+        try:
+            critique_issues = _critique_answer(question, final,
+                                               exclude_id=used_id)
+        except Exception:
+            critique_issues = []
+        if critique_issues:
+            try:
+                refined_text = _refine_answer(question, final,
+                                              critique_issues, synthesizer)
+            except Exception:
+                refined_text = None
+            if refined_text:
+                refined_cleaned = _strip_apology(refined_text)
+                candidate = (refined_cleaned
+                             if _is_complete(question, refined_cleaned)
+                             else refined_text)
+                if _is_complete(question, candidate):
+                    final, refined = candidate, True
+
+    return {"answer": final, "model": used_id, "parts": parts,
+            "critique_issues": critique_issues, "refined": refined}
 
 
 def _url_research_context(task: str) -> str:

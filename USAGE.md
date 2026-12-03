@@ -338,3 +338,40 @@ deep technical execution. The capability router already picks this way
 model). GPT and Claude are not connected (no keys in `.env`), so they
 are never promised; adding their keys via "Add API key" makes them
 eligible for those roles automatically.
+
+## 18. Router-Executor-Critic-Refiner pipeline (Orchestrate answers)
+
+Orchestrate's "Answer a question" flow now runs the full four-role
+pipeline on every answer:
+
+1. **Router** — the fastest hosted chat model reads the question and
+   extracts domain, constraints, security focus and complexity as JSON.
+   The synthesiser gets that analysis as context. If the router fails
+   or the reply is not JSON, a generic context is used — never a failed
+   answer.
+2. **Executor** — the strongest free code model answers through the
+   existing decompose → pieces → synthesise flow (each piece routed to
+   its best model, half-answers retried per the half-answer rule).
+3. **Critic** — a DIFFERENT strong model reviews the finished answer
+   for OWASP/security gaps, verbosity, code errors and DevOps readiness,
+   and returns a JSON list of issues. Short direct answers (under 300
+   characters) skip this step.
+4. **Refiner** — when the critic finds real issues, the executor model
+   rewrites the answer addressing them. One round only; a failed
+   critic or refiner never breaks the answer — the draft stands.
+
+Free-model mapping (the pasted design asked for GPT-4o-mini / Claude
+3.5 Sonnet / GPT-4o, which need paid OpenAI and Anthropic keys — neither
+is in `.env`, so those exact models are not available):
+
+| Role | Design asked for | Used instead (free) |
+|------|------------------|---------------------|
+| Router | GPT-4o-mini | Groq `gpt-oss-20b` (fastest hosted chat) |
+| Executor | Claude 3.5 Sonnet | Groq `gpt-oss-120b` (strongest free code model) |
+| Critic | GPT-4o | Gemini `3.5 Flash`, then Nemotron 3 Ultra |
+| Refiner | Claude 3.5 Sonnet | Groq `gpt-oss-120b` |
+
+The result carries `critique_issues` (what the critic found) and
+`refined` (whether a rewrite happened). Adding an OpenAI or Anthropic
+key via "Add API key" makes GPT-4o / Claude eligible for these roles
+automatically through the normal capability router.
