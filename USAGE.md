@@ -485,3 +485,32 @@ front of the user):**
   re-runs the step with the real value. (The write-file guard already
   blocked placeholders in files — this closes the same hole for
   shell commands.)
+
+**Round 5 (deep tool use + single-model choke point, 4 Dec 2026):**
+
+- **Action-first operator framing:** the agent said "helpful personal
+  agent" and behaved like a chatting assistant — describing commands
+  instead of running them. `SYSTEM_PROMPT` now says it is an operator
+  agent: DO the task with tools, never describe how the user could do
+  it, never suggest a command instead of running it. `ANSWER_STYLE`
+  carries the same rule for every mode.
+- **Use tools deeply (detection only):** for a security task the agent
+  must RUN the fitting tools — nmap for ports/services, sqlmap
+  detection-only for SQL injection, gobuster/nikto for enumeration,
+  curl/fetch_url for live responses, tshark for traffic, Burp Suite
+  through the user's browser where it fits — and report what each run
+  actually found. Hard guardrails in the same rule: DETECTION over
+  exploitation — never `--dump`, `--os-shell`, or any
+  data-extraction/destructive payload; never test a target the user
+  does not own or is not explicitly authorised to test; if ownership
+  is unclear, say so and stop. The planner prompt carries a one-line
+  version of the same rule.
+- **Plan retry on a failed plan:** the whole run could collapse onto
+  one planner model because the fallback only fired on ERRORS — a weak
+  model returning garbage never raised one. `task()` now checks the
+  plan: if it is only `_plan()`'s single fallback step (tool "decide"
+  with the whole task as its step) or has zero usable steps, it retries
+  planning ONCE with the next planner candidate; if that also fails,
+  the old fallback behaviour is kept. A legitimate single "decide"
+  step (e.g. a login the user must save first) has different step
+  text, so it is never mistaken for a failed plan.
