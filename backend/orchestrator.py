@@ -136,7 +136,8 @@ well-organised final answer to the original question. Use clear headings
 and a logical order. Keep every fact from the sub-answers, resolve any
 contradictions by saying which answer is more likely and why, and do not
 invent new facts. If a sub-answer is missing or failed, say so instead
-of guessing."""
+of guessing. Do NOT apologise, do NOT say sorry, and do NOT say you cannot
+answer — give the answer from the sub-answers you were given."""
 
 PLAN_PROMPT = """Break the task below into an ordered plan of at most %d steps.
 Each step is one JSON object with these keys:
@@ -206,7 +207,8 @@ broken into smaller pieces and each piece was answered. Combine those
 sub-answers into ONE complete answer to the original question. Use clear
 headings. Keep every fact from the sub-answers and do not invent new
 facts. If some part is still missing, say exactly what is missing instead
-of guessing."""
+of guessing. Do NOT apologise, do NOT say sorry, and do NOT say you cannot
+answer — give the complete answer from the sub-answers you were given."""
 
 RETRY_PLAN_PROMPT = """Break the single step below into 2 to 4 SMALLER, SIMPLER
 steps that together do the same job. Each step must be easy enough to run
@@ -327,6 +329,12 @@ _REFUSAL_PHRASES = (
     "i don't know", "i do not know", "i'm sorry", "i am sorry",
     "i apologize", "i'm afraid", "i am afraid", "cannot provide",
     "can't provide", "i'm not sure", "i am not sure",
+    # Bare "sorry" / "unfortunately": a model that opens with "Sorry,"
+    # or "Unfortunately, I can't..." is apologising instead of answering.
+    # In a factual answer these words almost never appear legitimately,
+    # so they are refusal signals too.
+    "sorry", "unfortunately", "i regret", "i cannot answer",
+    "i'm not able to", "not able to answer",
 )
 # Markers the tools/orchestrator itself put in a failed result. "No such
 # file" and "Not a folder" are deliberately NOT here: they are real,
@@ -407,6 +415,30 @@ def _is_complete(piece: str, answer) -> bool:
         if not piece_sig.intersection(_significant_words(text)):
             return False
     return True
+
+
+def _strip_apology(text: str) -> str:
+    """Remove apology/refusal sentences from a final answer.
+
+    Gopal's rule: the user should never see a "sorry" — a model that
+    apologises instead of answering must have its apology cut out, and
+    the real content underneath kept. Splits on sentence boundaries and
+    drops any sentence containing a refusal phrase. Returns the cleaned
+    text (possibly empty when the whole answer was just an apology).
+    """
+    if not text:
+        return ""
+    import re as _re
+    # Split keeping the sentence-ending punctuation attached.
+    sentences = _re.split(r"(?<=[.!?])\s+", str(text).strip())
+    kept = []
+    for sentence in sentences:
+        lowered = sentence.lower()
+        if any(phrase in lowered for phrase in _REFUSAL_PHRASES):
+            continue
+        if sentence.strip():
+            kept.append(sentence.strip())
+    return " ".join(kept).strip()
 
 
 def _decompose(question: str, decomposer: dict) -> list[str]:
@@ -524,21 +556,32 @@ def _answer_piece(piece: str, decomposer: dict, depth: int = 0) -> dict:
                 final, syn_id = merged, synthesizer["id"]
             complete = _is_complete(piece, final)
             if not complete:
-                final += (
-                    "\n\n(Incomplete after %d levels: models tried: %s. "
-                    "This part could not be fully answered for free yet.)"
-                    % (depth + 2, ", ".join(sub_tried)))
+                # Strip any apology sentences first — the user never sees
+                # a sorry — then fall back to the merged sub-answers (the
+                # real content) with a plain note about what is missing.
+                cleaned = _strip_apology(final)
+                if _is_complete(piece, cleaned):
+                    final = cleaned
+                    complete = True
+                else:
+                    final = merged + (
+                        "\n\n(Incomplete after %d levels: models tried: %s. "
+                        "This part could not be fully answered for free yet.)"
+                        % (depth + 2, ", ".join(sub_tried)))
             return {"subtask": piece, "model": syn_id, "result": final,
                     "complete": complete, "tried": sub_tried,
                     "depth": depth + 1}
 
     # Depth limit reached (or the piece could not be split into smaller
-    # pieces): say so plainly instead of inventing an answer.
+    # pieces): say so plainly instead of inventing an answer. Do NOT
+    # return the model's refusal text ("I'm sorry...") — the user should
+    # never see a sorry. Return a clean statement of what is missing and
+    # which models tried, so the synthesis can still use the other parts.
     note = (
-        "\n\n(Incomplete after %d level(s): models tried: %s. This part "
-        "could not be fully answered for free yet.)"
-        % (depth + 1, ", ".join(tried)))
-    return {"subtask": piece, "model": used_id, "result": text + note,
+        "This part could not be fully answered for free yet: %s. "
+        "Models tried: %s."
+        % (piece, ", ".join(tried)))
+    return {"subtask": piece, "model": used_id, "result": note,
             "complete": False, "tried": tried, "depth": depth}
 
 
@@ -623,6 +666,42 @@ def answer(question: str) -> dict:
         )
     except ModelUnavailable:
         final, used_id = merged, synthesizer["id"]
+
+    # Gopal's rule, applied to the FINAL answer too: a synthesis that
+    # apologises ("Sorry, I couldn't...") is a refusal, not an answer.
+    # Strip the apology sentences first; if what remains is still not a
+    # complete answer, re-synthesise once with the no-apology rule stated
+    # plainly; if that also fails, return the merged sub-answers (the
+    # real content) instead of an apology.
+    if not _is_complete(question, final):
+        cleaned = _strip_apology(final)
+        if _is_complete(question, cleaned):
+            final = cleaned
+        else:
+            try:
+                retry, retry_id = _call(
+                    synthesizer,
+                    _memory_messages() + [
+                        {"role": "system", "content": PLAIN_TEXT_ONLY},
+                        {"role": "user",
+                         "content": "Do NOT apologise and do NOT say sorry. "
+                                    "Combine ONLY the sub-answers below into one "
+                                    "complete answer to the original question. "
+                                    "If a part is missing, say exactly what is "
+                                    "missing.\n\nOriginal question: " + question
+                                    + research_context
+                                    + "\n\n" + merged}],
+                    "chat",
+                )
+                retry_cleaned = _strip_apology(retry)
+                if _is_complete(question, retry_cleaned):
+                    final, used_id = retry_cleaned, retry_id
+                elif _is_complete(question, retry):
+                    final, used_id = retry, retry_id
+                else:
+                    final = merged
+            except ModelUnavailable:
+                final = merged
 
     return {"answer": final, "model": used_id, "parts": parts}
 
