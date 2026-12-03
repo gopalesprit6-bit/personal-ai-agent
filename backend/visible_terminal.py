@@ -150,6 +150,13 @@ def run_shell_visible(command: str, timeout: int = DEFAULT_TIMEOUT) -> str:
     log contents. The window itself is left open so the user can see the
     result for as long as they like.
     """
+    # Same placeholder rule as tools.run_shell: a command with an
+    # unfilled {{placeholder}} must never run (see tools.py).
+    if "{{" in command and "}}" in command:
+        return ("Blocked: this command contains a placeholder like "
+                "{{anon_key}} — a value was left unfilled. Use the real "
+                "value from an earlier step instead of the placeholder, "
+                "then run the command again.")
     launch = build_launch(command)
     script, log = launch["script"], launch["log"]
     WORKSPACE.mkdir(parents=True, exist_ok=True)

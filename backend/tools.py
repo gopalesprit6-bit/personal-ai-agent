@@ -166,6 +166,19 @@ def run_shell(command: str, timeout: int = 30) -> str:
         if blocked in lowered:
             _log("run_shell BLOCKED", command)
             return f"Blocked: this command looks destructive ({blocked!r})."
+    # A command with an unfilled {{placeholder}} must never run: the
+    # shell receives the literal braces and the call silently does the
+    # wrong thing (ProcureX live demo, 4 Dec 2026: curl ran with a
+    # literal {{anon_key}} and {{supabase_url}}, so the Supabase queries
+    # returned nothing and the agent reported them as checked). Refuse
+    # and tell the model to substitute the real value from an earlier
+    # step; the retry rule then re-runs the step with the real value.
+    if "{{" in command and "}}" in command:
+        _log("run_shell PLACEHOLDER", command)
+        return ("Blocked: this command contains a placeholder like "
+                "{{anon_key}} — a value was left unfilled. Use the real "
+                "value from an earlier step instead of the placeholder, "
+                "then run the command again.")
     command = _ensure_sudo(command)
     lowered = command.lower()
     if any(marker in lowered for marker in LONG_OP_MARKERS):

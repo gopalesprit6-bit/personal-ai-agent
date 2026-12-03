@@ -466,3 +466,22 @@ live site the way another AI did):**
   never saw the task text, so it had no domain to join with. The task
   text is now the first context line, so every decide step can resolve
   things the plan only implies.
+
+**Round 4 (live demo faults, 4 Dec 2026 — the ProcureX check run in
+front of the user):**
+
+- **Blocked check on data dumps:** the Supabase bundle grep returned
+  a huge JS chunk that happened to contain "please sign in" and "needs
+  you" as incidental code strings, and the phrase rule stopped the
+  task at step 3.2. Results over 3000 characters are data dumps, not
+  status messages, so they now skip the blocked check; a short genuine
+  block ("Login required…") still stops the task.
+- **Placeholder shell commands:** the continuation run typed literal
+  `{{anon_key}}` / `{{supabase_url}}` into its curl commands, so four
+  table queries returned nothing and were reported as checked. Both
+  `run_shell` and the visible terminal now refuse any command
+  containing an unfilled `{{...}}` placeholder and tell the model to
+  substitute the real value from an earlier step; the retry rule then
+  re-runs the step with the real value. (The write-file guard already
+  blocked placeholders in files — this closes the same hole for
+  shell commands.)

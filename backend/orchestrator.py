@@ -1405,7 +1405,7 @@ def _execute_step(item: dict, number, planner: dict, visible: bool,
             "not reachable on port 9222" in lowered:
         return result, result
 
-    if tool_name not in ("research_all", "web_search") and any(
+    if tool_name not in ("research_all", "web_search") and len(result) < 3000 and any(
             phrase in lowered for phrase in
             ("login required", "requires login", "please sign in",
              "sign in to continue", "you must log in",
@@ -1417,7 +1417,12 @@ def _execute_step(item: dict, number, planner: dict, visible: bool,
         # fired the old single-word check and killed a whole task at
         # step 1 (ProcureX test, 4 Dec 2026), and a research result can
         # never mean the task needs the user, so research tools skip
-        # this check entirely.
+        # this check entirely. A LARGE result is a data dump, not a
+        # status message: the Supabase bundle grep in the live demo
+        # (4 Dec 2026) contained "please sign in" and "needs you" once
+        # each as incidental code strings, and firing on them stopped
+        # the task at step 3.2 — so results over 3000 chars skip this
+        # check too; the summary reports what the data actually says.
         blocked = (
             "Stopped at step %s: the task looks blocked - %s. "
             "Tell me how to proceed." % (number, result.strip()[:300])
