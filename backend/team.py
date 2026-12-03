@@ -91,7 +91,9 @@ def run(task: str) -> dict:
 
     merge_prompt = (
         "Merge these separately produced parts into one complete, coherent "
-        "final answer. Do not leave anything out, and do not add new facts.\n\n"
+        "final answer. Do not leave anything out, and do not add new facts. "
+        "If the task asked for a brief answer, keep the merged answer short "
+        "— do not let the parts inflate it.\n\n"
         + "\n\n".join(
             f"Part ({p['model']}): {p['subtask']}\n{p['result']}"
             for p in done_parts

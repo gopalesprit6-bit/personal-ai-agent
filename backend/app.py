@@ -37,8 +37,8 @@ from style import ANSWER_STYLE
 import team as team_mode
 import vault
 from providers import ModelUnavailable, chat
-from registry import available_models, get_model, load_registry
-from router import route
+from registry import available_models, find_models, get_model, load_registry
+from router import needed_capability
 
 load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
@@ -141,7 +141,16 @@ def _no_model_message(capability: str) -> str:
 
 
 def _do_chat(message: str, model_id: str | None) -> dict:
-    """Plain chat: route automatically unless the user picked a model."""
+    """Plain chat: route automatically unless the user picked a model.
+
+    Auto routing prefers fast hosted models (audit 3 Dec 2026: the weak
+    local llama3.2:3b refuses trivial questions like "17x6" and drops the
+    security lens, so it is only a last resort). Candidates are tried in
+    order — a model whose key is present but whose calls fail (e.g.
+    DeepSeek at $0.00 balance → HTTP 402) falls through to the next one
+    instead of failing the chat.
+    """
+    candidates: list = []
     if model_id and model_id != "auto":
         entry = get_model(model_id)
         if entry is None:
@@ -150,26 +159,32 @@ def _do_chat(message: str, model_id: str | None) -> dict:
         if not entry["available"]:
             return {"answer": f"Model {model_id} is not available right now.",
                     "model": model_id, "error": "model_unavailable"}
+        candidates = [entry]
     else:
-        entry = route(message)
-        if entry is None:
-            from router import needed_capability
+        candidates = find_models(needed_capability(message),
+                                 prefer_local=False)
+        if not candidates:
             return {"answer": _no_model_message(needed_capability(message)),
                     "model": None, "error": "no_model_available"}
 
-    try:
-        messages = []
-        memory_block = agent_memory.system_block()
-        system = ANSWER_STYLE
-        if memory_block:
-            system += "\n\n" + memory_block
-        messages.append({"role": "system", "content": system})
-        messages.append({"role": "user", "content": message})
-        answer = chat(entry, messages)
-    except ModelUnavailable as error:
-        return {"answer": str(error), "model": entry["id"],
-                "error": "model_unavailable"}
-    return {"answer": answer, "model": entry["id"]}
+    messages = []
+    memory_block = agent_memory.system_block()
+    system = ANSWER_STYLE
+    if memory_block:
+        system += "\n\n" + memory_block
+    messages.append({"role": "system", "content": system})
+    messages.append({"role": "user", "content": message})
+    last_error: str | None = None
+    last_id: str | None = None
+    for entry in candidates:
+        try:
+            answer = chat(entry, messages)
+            return {"answer": answer, "model": entry["id"]}
+        except ModelUnavailable as error:
+            last_error = str(error)
+            last_id = entry["id"]
+    return {"answer": last_error or "No chat model is available.",
+            "model": last_id, "error": "model_unavailable"}
 
 
 # Phrases that mean "remember this durably". The fact is the text after

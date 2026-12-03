@@ -46,7 +46,8 @@ SEARCHES = (
 def _registered_ids() -> set[str]:
     try:
         data = json.loads(REGISTRY_PATH.read_text(encoding="utf-8"))
-        return {m.get("id") for m in data.get("models", [])}
+        entries = data if isinstance(data, list) else data.get("models", [])
+        return {m.get("id") for m in entries}
     except (OSError, ValueError):
         return set()
 

@@ -238,7 +238,10 @@ code, a human decision, or a payment, put exactly one step with tool
 Security-first planning: prefer read-only checks before any change, and
 never plan an attack step against a system the user does not own or is
 not explicitly authorised to test (their own machines, their labs,
-TryHackMe rooms).""" % MAX_PLAN_STEPS
+TryHackMe rooms). If a tool refuses an operation (for example a write
+refused because it would destroy a larger file), do NOT plan a workaround
+for the same outcome (no deleting the file first, no redirecting shell
+output into it, no recreating it empty) — report the refusal and move on.""" % MAX_PLAN_STEPS
 
 SUMMARISE_PROMPT = """Write a systematic summary of this finished task.
 Use clear headings: what was asked, what was done (step by step with the
@@ -561,7 +564,8 @@ def _decompose_retry(piece: str, decomposer: dict) -> list[str]:
     return pieces[:4] if pieces else [piece]
 
 
-def _answer_piece(piece: str, decomposer: dict, depth: int = 0) -> dict:
+def _answer_piece(piece: str, decomposer: dict, depth: int = 0,
+                  context: str = "") -> dict:
     """Answer one piece, breaking it down again when the answer is half/failed.
 
     Gopal's rule, applied per piece: a half answer means the model was too
@@ -574,6 +578,11 @@ def _answer_piece(piece: str, decomposer: dict, depth: int = 0) -> dict:
     If the piece is still incomplete at the depth limit, the result says
     so plainly - which models tried, what is missing - instead of
     inventing an answer.
+
+    context: live facts (research, latest-release block) the piece must
+    answer from. Without it a piece answers from model memory — which is
+    how a "latest version" piece returned a stale version even though the
+    live tag was already fetched (audit live retest 3 Dec 2026).
     """
     capability = _needed_capability(piece)
     model = _pick(capability, prefer_hosted=True)
@@ -586,7 +595,7 @@ def _answer_piece(piece: str, decomposer: dict, depth: int = 0) -> dict:
             _memory_messages() + [
                 {"role": "system",
                  "content": PLAIN_TEXT_ONLY + " " + STYLE_SHORT},
-                {"role": "user", "content": piece}],
+                {"role": "user", "content": piece + context}],
             capability,
         )
         tried.append(used_id)
@@ -606,7 +615,8 @@ def _answer_piece(piece: str, decomposer: dict, depth: int = 0) -> dict:
             sub_results = []
             sub_tried = list(tried)
             for sub in sub_pieces:
-                sub_answer = _answer_piece(sub, decomposer, depth + 1)
+                sub_answer = _answer_piece(sub, decomposer, depth + 1,
+                                           context=context)
                 sub_results.append(sub_answer)
                 for m in sub_answer["tried"]:
                     if m not in sub_tried:
@@ -883,6 +893,21 @@ def answer(question: str) -> dict:
 
     research_context = _research_context(question)
 
+    # "Latest version" questions: the exact live tag comes from the GitHub
+    # releases API, done here in Python (same as the task flow). Web
+    # snippets and model memory both give stale versions (audit 3 Dec
+    # 2026: v0.3.3 / v0.1.30 for Ollama instead of live v0.40.19). When
+    # the live lookup finds nothing, the synthesis must say so plainly
+    # instead of stating a version from memory.
+    version_context = _version_research_context(question)
+    if not version_context and _is_latest_version_question(question):
+        version_context = (
+            "\n\nLIVE VERSION LOOKUP FAILED: the latest version could not "
+            "be verified live. Do NOT state any version number from "
+            "memory; say plainly that it could not be verified."
+        )
+    live_context = research_context + version_context
+
     # Router step: the fast model extracts the question's domain,
     # constraints, security focus and complexity as JSON. The synthesiser
     # (executor) gets it as context; a failed router just means generic
@@ -896,7 +921,7 @@ def answer(question: str) -> dict:
         + "; complexity=" + str(router_context["complexity"])
     )
 
-    pieces = _decompose(question + research_context, decomposer)
+    pieces = _decompose(question + live_context, decomposer)
 
     # Each piece goes through the quality gate: a half/failed answer is
     # broken down again and retried (see _answer_piece) instead of being
@@ -904,7 +929,20 @@ def answer(question: str) -> dict:
     # synthesis can show what was retried and what is still missing.
     parts = []
     for piece in pieces:
-        parts.append(_answer_piece(piece, decomposer, depth=0))
+        parts.append(_answer_piece(piece, decomposer, depth=0,
+                                   context=live_context))
+
+    # For "latest version" questions the synthesis must take the version
+    # from the live block, never from the sub-answers: the pieces used to
+    # answer from memory and outvote the live tag (audit live retest
+    # 3 Dec 2026: v0.2.9 instead of live v0.40.19).
+    version_note = ""
+    if (_is_latest_version_question(question) and version_context
+            and "LIVE LATEST RELEASE" in version_context):
+        version_note = (
+            "\n\nThe version in your final answer MUST be the exact tag "
+            "from the LIVE LATEST RELEASE block above — never a version "
+            "from the sub-answers.")
 
     merged = "\n\n".join(
         f"## {p['subtask']} ({p['model']})\n{p['result']}" for p in parts
@@ -917,7 +955,7 @@ def answer(question: str) -> dict:
                 {"role": "system", "content": PLAIN_TEXT_ONLY},
                 {"role": "user",
                  "content": SYNTHESISE_PROMPT + "\n\nOriginal question: " + question
-                            + research_context + router_block
+                            + live_context + router_block + version_note
                             + "\n\n" + merged}],
             "chat",
         )
@@ -946,7 +984,7 @@ def answer(question: str) -> dict:
                                     "complete answer to the original question. "
                                     "If a part is missing, say exactly what is "
                                     "missing.\n\nOriginal question: " + question
-                                    + research_context + router_block
+                                    + live_context + router_block + version_note
                                     + "\n\n" + merged}],
                     "chat",
                 )
@@ -1035,6 +1073,13 @@ def _url_research_context(task: str) -> str:
         "do not re-search for the repo, and read the repo named here):\n"
         + "\n\n".join(blocks)
     )
+
+
+def _is_latest_version_question(text: str) -> bool:
+    """True when the text asks for the latest version/release of something."""
+    lowered = text.lower()
+    return "latest" in lowered and (
+        "version" in lowered or "release" in lowered)
 
 
 def _version_research_context(task: str) -> str:
@@ -1340,6 +1385,18 @@ def _execute_step(item: dict, number, planner: dict, visible: bool,
             )
 
     lowered = result.lower()
+
+    # CDP "no debuggable Chrome" is terminal: retrying the same call
+    # cannot make Chrome appear, and the cause is not a login, a code or
+    # a decision. Stop at once with the launcher instruction instead of
+    # replanning the same call three times and then misreporting the cause
+    # (audit 3 Dec 2026).
+    if tool_name in ("list_browser_tabs", "read_browser_tab",
+                     "navigate_browser_tab", "click_browser_tab",
+                     "type_browser_tab", "screenshot_browser_tab") and \
+            "not reachable on port 9222" in lowered:
+        return result, result
+
     if any(word in lowered for word in
            ("login", "password", "one-time code", "otp", "payment",
             "sign in", "human decision", "needs you")):

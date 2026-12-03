@@ -375,3 +375,68 @@ The result carries `critique_issues` (what the critic found) and
 `refined` (whether a rewrite happened). Adding an OpenAI or Anthropic
 key via "Add API key" makes GPT-4o / Claude eligible for these roles
 automatically through the normal capability router.
+
+## 19. Live audit fixes (3 Dec 2026)
+
+A full live audit of every feature on both machines (31 pass, 7 fail)
+found and fixed these faults:
+
+- **Agent mode now runs on a model that can use tools.** It used to
+  fall back to the weak local llama3.2:3b, which prints pseudo-tool-calls
+  as plain text and executes zero steps. Agent mode now picks
+  Groq `gpt-oss-120b` first (then `gpt-oss-20b`, Gemini 3.5 Flash,
+  Nemotron 3 Ultra); those four carry an `"agent"` capability in
+  `models.json`. If a reply still looks like a tool call but is not
+  valid JSON, the loop re-prompts once with the exact format instead of
+  returning the pseudo-call as the answer.
+- **"Latest version" answers use the live GitHub tag.** The Answer flow
+  now fetches the exact latest release in Python before synthesising
+  (same as the Task flow), and repo resolution strips question words so
+  "latest Ollama version" resolves to `ollama/ollama`, not an old fork.
+  When the live lookup fails, the answer says plainly that the version
+  could not be verified — never a stale version from memory.
+- **A refused write is final.** The write guards already refused
+  empty/shrinking/placeholder writes, but the agent worked around them
+  with `rm` + `touch`. The refusal text, the agent prompt, the tool help
+  and the plan prompt now all say: do not achieve a refused outcome
+  another way — report it and move on.
+- **"No debuggable Chrome" stops at once.** When the CDP tools report
+  Chrome is not reachable on port 9222, both the Agent loop and the
+  Orchestrate task flow stop immediately with the launcher instruction
+  instead of retrying three times and then blaming a login or a code.
+- **Chat mode prefers fast hosted models.** The weak local model refused
+  trivial questions ("17×6" → "I can't assist") and dropped the security
+  lens. Chat now tries hosted models first with fallback, and the router
+  matches whole words ("capital" no longer routes to a code model
+  because it contains "api").
+- **Registry cleanup:** the retired `deepseek-chat` entry was removed
+  from `models.json` (56 models now; live DeepSeek ids are
+  `deepseek-flash` + `deepseek-v4-pro`). `append_file` adds a newline
+  when the file does not end with one.
+
+- **Registry shape bug (found during the deploy):** the VM repo's
+  `models.json` is a bare list while the machines' files were
+  `{"models": [...]}` dicts — every reader assumed the dict shape, so
+  `/api/models` returned 500 on both machines after the first deploy.
+  `load_registry`, `api_setup`, `api_health` and `model_discovery` now
+  accept both shapes.
+
+**Round 2 (live retest found more, same evening):**
+
+- **Repo resolution:** a trailing dot made "number." a search keyword
+  ("ollama number." → a junk repo). Tokens are now stripped of
+  punctuation, and ranking prefers an exact repo-name match, then the
+  most-starred name match.
+- **Pieces answer from live facts:** the pieces now receive the live
+  research/latest-release block, and the synthesis is told the version
+  MUST be the exact live tag — sub-answers from memory can no longer
+  outvote it (the retest still returned stale v0.2.9 without this).
+- **Native tool calls:** Groq's gpt-oss answers Agent mode with a
+  native `tool_calls` message and no text, which the provider layer
+  used to reject. It now translates the first tool call into the
+  agent's JSON format. Provider errors also include the response body,
+  so a 400/429 is diagnosable.
+- **Agent loop:** any non-JSON reply (not just a pseudo-call) gets one
+  format reminder, so a model can no longer claim a task is done when
+  no tool ever ran. On a model failure the loop falls through to the
+  next agent model instead of failing the task.

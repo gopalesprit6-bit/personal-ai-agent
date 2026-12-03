@@ -103,8 +103,8 @@ def check_all() -> dict:
     """
     providers = _providers()
     try:
-        registry = json.loads(REGISTRY_PATH.read_text(encoding="utf-8"))
-        entries = registry.get("models", [])
+        raw = json.loads(REGISTRY_PATH.read_text(encoding="utf-8"))
+        entries = raw if isinstance(raw, list) else raw.get("models", [])
     except (OSError, ValueError):
         entries = []
     hosted = [e for e in entries if e.get("provider") != "ollama"]

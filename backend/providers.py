@@ -1,5 +1,6 @@
 """Talking to models: local Ollama and OpenAI-compatible hosted APIs."""
 
+import json
 import os
 
 import httpx
@@ -9,6 +10,34 @@ OLLAMA_HOST = os.environ.get("OLLAMA_HOST", "http://localhost:11434").rstrip("/"
 
 class ModelUnavailable(Exception):
     """Raised when a model cannot be reached or refuses the request."""
+
+
+def _tool_call_text(message: dict) -> str | None:
+    """Translate a native tool_calls reply into the agent's JSON text.
+
+    Reasoning models (notably Groq's gpt-oss) sometimes answer with a
+    native tool call and no text. The agent loop only reads text, so turn
+    the first tool call into the {"thought", "tool", "args"} JSON it
+    parses. Returns None when there is no usable tool call.
+    """
+    tool_calls = message.get("tool_calls") or []
+    if not tool_calls:
+        return None
+    fn = (tool_calls[0].get("function") or {})
+    name = fn.get("name")
+    if not name:
+        return None
+    raw_args = fn.get("arguments") or {}
+    if isinstance(raw_args, dict):
+        args = raw_args
+    else:
+        try:
+            args = json.loads(raw_args)
+        except ValueError:
+            args = {}
+    if not isinstance(args, dict):
+        args = {}
+    return json.dumps({"thought": "", "tool": name, "args": args})
 
 
 def _ollama_chat(entry: dict, messages: list[dict], timeout: float = 120) -> str:
@@ -36,14 +65,18 @@ def _ollama_chat(entry: dict, messages: list[dict], timeout: float = 120) -> str
         raise ModelUnavailable(f"Ollama returned HTTP {response.status_code}.")
     message = response.json().get("message", {})
     content = message.get("content")
-    if not content:
-        # Some reasoning models answer with a tool call and no text. That is
-        # not a usable chat reply: say so cleanly so the caller can fall back
-        # to another model instead of crashing on None.
-        raise ModelUnavailable(
-            f"Model '{entry['id']}' answered with a tool call and no text."
-        )
-    return content
+    if content:
+        return content
+    # A native tool call with no text: translate it instead of failing.
+    text = _tool_call_text(message)
+    if text:
+        return text
+    # Some reasoning models answer with a tool call and no text. That is
+    # not a usable chat reply: say so cleanly so the caller can fall back
+    # to another model instead of crashing on None.
+    raise ModelUnavailable(
+        f"Model '{entry['id']}' answered with a tool call and no text."
+    )
 
 
 def _hosted_chat(entry: dict, messages: list[dict], timeout: float = 120) -> str:
@@ -72,18 +105,20 @@ def _hosted_chat(entry: dict, messages: list[dict], timeout: float = 120) -> str
     if response.status_code == 401:
         raise ModelUnavailable(f"API key rejected for {entry['id']}. Check .env.")
     if response.status_code != 200:
-        raise ModelUnavailable(f"Hosted API returned HTTP {response.status_code}.")
+        raise ModelUnavailable(
+            f"Hosted API returned HTTP {response.status_code}: "
+            f"{response.text[:300]}")
     message = response.json()["choices"][0]["message"]
     content = message.get("content")
-    if not content:
-        # Reasoning models (notably Groq's gpt-oss) sometimes answer with a
-        # native tool call and no text, which Groq itself rejects with
-        # HTTP 400 when no tools were sent. Treat it as unusable so the
-        # caller can fall back to another model instead of crashing on None.
-        raise ModelUnavailable(
-            f"Model '{entry['id']}' answered with a tool call and no text."
-        )
-    return content
+    if content:
+        return content
+    # A native tool call with no text: translate it instead of failing.
+    text = _tool_call_text(message)
+    if text:
+        return text
+    raise ModelUnavailable(
+        f"Model '{entry['id']}' answered with a tool call and no text."
+    )
 
 
 def chat(entry: dict, messages: list[dict], timeout: float = 120) -> str:

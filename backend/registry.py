@@ -40,12 +40,23 @@ def _ollama_is_up() -> bool:
 
 
 def load_registry() -> list[dict]:
-    """Return the raw model entries from models.json (empty list if unreadable)."""
+    """Return the raw model entries from models.json (empty list if unreadable).
+
+    models.json is a bare list of entries; the older {"models": [...]}
+    shape is still accepted. Audit-fix fallout (3 Dec 2026): the VM
+    repo file is a bare list while the machines' files were dicts — every
+    reader assumed the dict shape, so /api/models 500'd on both machines
+    the moment a list-shaped file was deployed. Never assume one shape.
+    """
     try:
         data = json.loads(REGISTRY_PATH.read_text(encoding="utf-8"))
-        return data.get("models", [])
     except (OSError, ValueError):
         return []
+    if isinstance(data, list):
+        return data
+    if isinstance(data, dict):
+        return data.get("models", [])
+    return []
 
 
 def is_available(entry: dict) -> bool:
@@ -69,21 +80,30 @@ def available_models() -> list[dict]:
     return models
 
 
+def find_models(capability: str, prefer_local: bool = True) -> list[dict]:
+    """All available models with the given capability tag, in preference
+    order. prefer_local=True puts local (Ollama) models first (the
+    default: works offline); prefer_local=False puts hosted models first
+    (the fast/strong ones — Groq, Gemini, NVIDIA — before the weak local
+    3B model). Audit 3 Dec 2026: prefer_local=False used to return the
+    first registry entry regardless, which was still a local model."""
+    usable = [m for m in available_models()
+              if m.get("available") and capability in m.get("capabilities", [])]
+    if not usable:
+        return []
+    hosted = [m for m in usable if m.get("provider") != "ollama"]
+    local = [m for m in usable if m.get("provider") == "ollama"]
+    return (local + hosted) if prefer_local else (hosted + local)
+
+
 def find_model(capability: str, prefer_local: bool = True) -> dict | None:
     """First available model with the given capability tag.
 
     Local (Ollama) models are preferred unless prefer_local is False.
     Returns None when nothing registered fits.
     """
-    usable = [m for m in available_models()
-              if m.get("available") and capability in m.get("capabilities", [])]
-    if not usable:
-        return None
-    if prefer_local:
-        local = [m for m in usable if m.get("provider") == "ollama"]
-        if local:
-            return local[0]
-    return usable[0]
+    ordered = find_models(capability, prefer_local)
+    return ordered[0] if ordered else None
 
 
 def get_model(model_id: str) -> dict | None:

@@ -343,16 +343,17 @@ def _add_models(provider_id: str, model_ids: list[str]) -> list[str]:
     """
     try:
         data = json.loads(REGISTRY_PATH.read_text(encoding="utf-8"))
+        entries = data if isinstance(data, list) else data.get("models", [])
     except (OSError, ValueError):
-        data = {"models": []}
-    existing = {m.get("id") for m in data.get("models", [])}
+        entries = []
+    existing = {m.get("id") for m in entries}
     config = KNOWN_PROVIDERS[provider_id]
     added = []
     for model_id in model_ids:
         if model_id in existing:
             continue
         display = model_id.split("/")[-1].replace("-", " ").title()
-        data.setdefault("models", []).append({
+        entries.append({
             "id": model_id,
             "provider": "openai-compatible",
             "display_name": f"{display} ({config['name']})",
@@ -362,7 +363,7 @@ def _add_models(provider_id: str, model_ids: list[str]) -> list[str]:
         })
         existing.add(model_id)
         added.append(model_id)
-    REGISTRY_PATH.write_text(json.dumps(data, indent=2, ensure_ascii=False)
+    REGISTRY_PATH.write_text(json.dumps(entries, indent=2, ensure_ascii=False)
                              + "\n", encoding="utf-8")
     return added
 
@@ -384,8 +385,9 @@ def setup_api_key(key: str, provider_hint: str | None = None) -> dict:
     already = []
     try:
         data = json.loads(REGISTRY_PATH.read_text(encoding="utf-8"))
+        entries = data if isinstance(data, list) else data.get("models", [])
         already = [m for m in model_ids
-                   if m in {e.get("id") for e in data.get("models", [])}]
+                   if m in {e.get("id") for e in entries}]
     except (OSError, ValueError):
         pass
     added = _add_models(provider_id, model_ids)

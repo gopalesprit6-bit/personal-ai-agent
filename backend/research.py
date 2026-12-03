@@ -322,26 +322,54 @@ def list_github_repos(username: str, max_repos: int = 30) -> str:
 def _top_repo_for_query(query: str):
     """Best-matching public GitHub repo slug for a query, or None.
 
-    Strips "latest version/release" words first so the search uses the
-    project name, then returns the top search hit's full_name.
+    Strips question scaffolding ("what is the latest ... version? tell
+    me just the number") down to the project keywords first. Tokens are
+    stripped of trailing punctuation — "number." is the word "number",
+    not a keyword (audit retest 3 Dec 2026: the dot survived, the search
+    became "ollama number." and returned a junk repo). Then prefers an
+    exact repo-name match, else the most-starred name match, else the
+    top hit — never a repo whose name merely contains a keyword when an
+    exact match exists.
     """
-    cleaned = re.sub(
-        r"\b(latest|newest|current|version|release|releases|update)\b",
-        " ",
-        query,
-        flags=re.IGNORECASE,
-    )
-    cleaned = re.sub(r"\s+", " ", cleaned).strip()
-    if not cleaned:
+    stopwords = {
+        "what", "whats", "what's", "is", "are", "was", "were", "the",
+        "a", "an", "tell", "me", "just", "number", "please", "give",
+        "show", "how", "do", "does", "can", "you", "your", "latest",
+        "newest", "current", "version", "release", "releases", "update",
+        "of", "for", "and", "in", "on", "with", "to", "i", "want",
+        "know", "get", "find", "check", "it", "its", "this", "that",
+        "there", "here", "one", "or",
+    }
+    words = []
+    for token in re.findall(r"[A-Za-z0-9]+(?:[._\-][A-Za-z0-9]+)*",
+                            query.lower()):
+        token = token.strip("._-")
+        if token and token not in stopwords and not token.isdigit():
+            words.append(token)
+    if not words:
         return None
+    cleaned = " ".join(words)
     url = (
         f"{_GITHUB_API}/search/repositories?q="
-        f"{urllib.parse.quote_plus(cleaned)}&per_page=1"
+        f"{urllib.parse.quote_plus(cleaned)}&per_page=5"
     )
     data = _fetch_json(url)
-    if not data or not data.get("items"):
+    items = (data or {}).get("items") or []
+    if not items:
         return None
-    return data["items"][0].get("full_name") or None
+    keywords = [w for w in words if len(w) >= 3]
+    for item in items:
+        if (item.get("name") or "").lower() in keywords:
+            return item.get("full_name") or None
+    matches = []
+    for item in items:
+        name = (item.get("name") or "").lower()
+        if any(k in name for k in keywords):
+            matches.append(item)
+    if matches:
+        best = max(matches, key=lambda i: i.get("stargazers_count", 0))
+        return best.get("full_name") or None
+    return items[0].get("full_name") or None
 
 
 def search_github_repos(query: str, max_results: int = 5) -> str:
