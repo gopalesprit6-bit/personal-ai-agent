@@ -183,6 +183,9 @@ Use EXACTLY these argument names (a wrong name makes the call fail):
   - research_all: {"query": "the topic"}
 Reply with ONLY a JSON array of such objects, nothing else.
 Research first: if the task mentions a website, project, repo, package, Docker image, AI model, or an error, make the FIRST step a research step (research_all, or the specific tool) and use what it finds in the later steps. Do not guess when a real source exists. If the task asks for the latest version of a tool or project, use latest_github_release on its GitHub repo for the exact tag — never guess a version from web search snippets. If a website link is given, trace it to its GitHub repo with find_github_link and read that repo too. If the site links only to a GitHub profile, list that user's repos with list_github_repos and pick the repo matching the site; if the site has no GitHub link at all, search GitHub with search_github_repos. Your own workspace folder is NEVER the project repo: if you cannot find the repo, say so plainly and list what you tried, instead of reading your own workspace files as if they were the project.
+Do NOT plan an install step for a tool that may already be installed: just run the command — if it fails with "command not found", THEN install it. Never reinstall a tool that is already there.
+When the task names a URL, use THAT exact URL in every step that needs it. Never substitute a different URL (never example.com, never a guessed URL). If a step needs a URL, copy it from the task.
+Use the correct command syntax for the tool: most CLIs take flags with dashes (for example "ollama --version", not "ollama version"). If a command fails with "unknown command", the command was typed wrong — retry it with the flag form instead of concluding the feature does not exist.
 Never plan a step that asks for, stores, or types a password. If the task
 needs a login, use vault_login with the site name - it only works for
 logins already saved in the vault. If no login is saved for that site, put
@@ -194,7 +197,10 @@ code, a human decision, or a payment, put exactly one step with tool
 SUMMARISE_PROMPT = """Write a systematic summary of this finished task.
 Use clear headings: what was asked, what was done (step by step with the
 result of each step), and what is still left or needs the user. Keep every
-fact from the step results and do not invent new ones."""
+fact from the step results and do not invent new ones. End with the direct
+answer to the task itself, in the language and format the task asked for
+(for example a short Hinglish answer when the task asked for one) — the
+summary alone is not the answer; the user asked for a result, not a report."""
 
 # Prompts used when a piece/step was half-answered or failed and has to be
 # broken down AGAIN (Gopal's rule). The pieces must get SMALLER and SIMPLER
@@ -350,6 +356,12 @@ _ERROR_MARKERS = (
     "unknown tool", "timed out", "blocked:", "could not decide",
     "could not read the file", "could not write the file",
     "could not list the folder", "could not run the command",
+    # A shell command that failed because the command itself is wrong or
+    # missing is NOT a result: the agent must retry it with the correct
+    # command (e.g. "ollama version" -> "ollama --version") or install
+    # the missing tool, instead of reporting the error as the answer.
+    "unknown command", "command not found", "is not recognized as",
+    "no such command",
 )
 _STOPWORDS = {
     "the", "a", "an", "and", "or", "of", "to", "in", "on", "for", "with",
