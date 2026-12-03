@@ -229,6 +229,7 @@ Research first: if the task mentions a website, project, repo, package, Docker i
 Do NOT plan an install step for a tool that may already be installed: just run the command — if it fails with "command not found", THEN install it. Never reinstall a tool that is already there.
 When the task names a URL, use THAT exact URL in every step that needs it. Never substitute a different URL (never example.com, never a guessed URL). If a step needs a URL, copy it from the task.
 Use the correct command syntax for the tool: most CLIs take flags with dashes (for example "ollama --version", not "ollama version"). If a command fails with "unknown command", the command was typed wrong — retry it with the flag form instead of concluding the feature does not exist.
+Use simple grep patterns only — no lookbehind (?<=...) or lookahead (?=...) regex, which most grep builds reject: prefer grep -o 'pattern' or grep -c 'pattern', and check the match count before moving on — a grep with zero matches means the pattern was wrong, not that the thing is absent. Never repeat a failing grep command unchanged.
 Never plan a step that asks for, stores, or types a password. If the task
 needs a login, use vault_login with the site name - it only works for
 logins already saved in the vault. If no login is saved for that site, put
@@ -239,7 +240,12 @@ code, a human decision, or a payment, put exactly one step with tool
 Security-first planning: prefer read-only checks before any change, and
 never plan an attack step against a system the user does not own or is
 not explicitly authorised to test (their own machines, their labs,
-TryHackMe rooms). If a tool refuses an operation (for example a write
+TryHackMe rooms). For a security task, plan the real tools, not a
+description of them: nmap for ports/services, sqlmap detection-only for
+SQL injection, gobuster/nikto for enumeration, tshark for traffic —
+detection only, never --dump, --os-shell, or any data-extraction or
+destructive payload; if the target's ownership is unclear, plan no test
+step at all, say so and stop. If a tool refuses an operation (for example a write
 refused because it would destroy a larger file), do NOT plan a workaround
 for the same outcome (no deleting the file first, no redirecting shell
 output into it, no recreating it empty) — report the refusal and move on.""" % MAX_PLAN_STEPS
@@ -308,6 +314,7 @@ Use EXACTLY these argument names (a wrong name makes the call fail):
   - browser_type: {"selector": "input[name=q]", "text": "what to type"}
   - browser_screenshot: {"name": "page.png"}
 Reply with ONLY a JSON array of such objects, nothing else.
+Use simple grep patterns only — no lookbehind (?<=...) or lookahead (?=...) regex: prefer grep -o 'pattern' or grep -c 'pattern', and check the match count before moving on — a grep with zero matches means the pattern was wrong, not that the thing is absent. Never repeat a failing grep command unchanged.
 Never plan a step that asks for, stores, or types a password."""
 
 
@@ -337,14 +344,33 @@ def _needed_capability(text: str) -> str:
     return "chat"
 
 
+# Models too weak for any planning/deciding/synthesis role in the
+# orchestrator. llama3.2:3b refuses trivial questions (audit F5) and a
+# live Orchestrate run that fell back to it produced a poor plan, broken
+# lookbehind grep regexes, an empty decide step and a narrated answer
+# instead of findings. Plain Chat mode (app.py _do_chat) is unaffected:
+# this exclusion applies only to the orchestrator paths, via _candidates()
+# and _pick_critic(). Add a model here only with live evidence that it
+# cannot plan/decide reliably — never on a hunch.
+_WEAK_PLANNER_MODELS = frozenset({"llama3.2:3b"})
+
+
 def _candidates(capability: str, prefer_hosted: bool) -> list[dict]:
     """Available models with this capability, ordered by preference.
 
     prefer_hosted=True puts fast hosted models first (Groq/Gemini/Venice),
     then local Ollama models. prefer_hosted=False does the opposite.
+
+    Models in _WEAK_PLANNER_MODELS are never returned: they are proven
+    unusable for planning/deciding/synthesis (audit F5: llama3.2:3b
+    refuses trivial questions, and a live run that fell back to it
+    produced a bad plan, broken grep regexes and an empty decide step).
+    The fallback chain in _call() draws from this same list, so excluding
+    here keeps the weak model out of every orchestrator role at once.
     """
     usable = [m for m in available_models()
-              if m.get("available") and capability in m.get("capabilities", [])]
+              if m.get("available") and capability in m.get("capabilities", [])
+              and m["id"] not in _WEAK_PLANNER_MODELS]
     hosted = [m for m in usable if m.get("provider") != "ollama"]
     local = [m for m in usable if m.get("provider") == "ollama"]
     return (hosted + local) if prefer_hosted else (local + hosted)
@@ -785,10 +811,14 @@ _CRITIC_PREFERENCE = (
 
 def _pick_critic(exclude_id: str | None) -> dict | None:
     """A strong chat model DIFFERENT from the synthesiser, so the critique
-    is an independent check. Falls back to any other hosted chat model."""
+    is an independent check. Falls back to any other hosted chat model.
+    Never picks a model in _WEAK_PLANNER_MODELS: the final fallback
+    (usable[0] when no hosted model is available) used to be able to
+    land on llama3.2:3b, which cannot critique reliably."""
     usable = [m for m in available_models()
               if m.get("available") and "chat" in m.get("capabilities", [])
-              and m["id"] != exclude_id]
+              and m["id"] != exclude_id
+              and m["id"] not in _WEAK_PLANNER_MODELS]
     if not usable:
         return None
     by_id = {m["id"]: m for m in usable}
@@ -1150,6 +1180,40 @@ def _plan(task: str, planner: dict) -> list[dict]:
     return [{"step": task, "tool": "decide", "args": {}}]
 
 
+def _is_fallback_plan(plan: list[dict], task_text: str) -> bool:
+    """True when _plan() gave up instead of planning: no steps, or only
+    its single fallback step (tool "decide" with the whole task as its
+    step text). A legitimate single "decide" step (e.g. a login the user
+    must save first) has different step text, so it is not a fallback."""
+    if not plan:
+        return True
+    return (len(plan) == 1 and plan[0].get("tool") == "decide"
+            and str(plan[0].get("step", "")).strip() == task_text.strip())
+
+
+def _plan_with_retry(task_text: str, planner: dict) -> tuple[list[dict], dict]:
+    """Plan once; if the result is only the fallback step, retry ONCE with
+    the next planner candidate.
+
+    A weak model can return garbage and still "succeed", so a bad plan
+    never raises ModelUnavailable and the old code ran the whole task on
+    it (ProcureX retest, 4 Dec 2026: 18 steps on llama3.2:3b). The retry
+    tries a different planner instead of trusting the fallback. If the
+    retry also fails, the fallback plan is kept, as before.
+    """
+    plan = _plan(task_text, planner)
+    if not _is_fallback_plan(plan, task_text):
+        return plan, planner
+    for candidate in _candidates("chat", prefer_hosted=True):
+        if candidate["id"] == planner["id"]:
+            continue
+        retry_plan = _plan(task_text, candidate)
+        if not _is_fallback_plan(retry_plan, task_text):
+            return retry_plan, candidate
+        break
+    return plan, planner
+
+
 def _decide_tool(step_text: str, context: str) -> dict | None:
     """Ask the best-suited model to turn a plan step into one tool call.
 
@@ -1471,7 +1535,7 @@ def task(task_text: str, visible: bool = False) -> dict:
             "steps": [],
         }
 
-    plan = _plan(task_text, planner)
+    plan, planner = _plan_with_retry(task_text, planner)
     steps = []
     # The task text itself is the first context line, so a later "decide"
     # step can resolve things the plan only implies — e.g. joining a
