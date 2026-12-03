@@ -27,8 +27,11 @@ from fastapi.staticfiles import StaticFiles
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import agent as agent_mode
+import api_health
+import api_setup
 import history
 import memory as agent_memory
+import model_discovery
 import orchestrator
 import team as team_mode
 import vault
@@ -81,6 +84,39 @@ def new_models():
         return {"new_models": json.loads(NEW_MODELS_PATH.read_text(encoding="utf-8"))}
     except ValueError:
         return {"new_models": []}
+
+
+@app.post("/api/add-key")
+def add_key(payload: dict):
+    """Add an API key: paste the key, the agent detects the provider,
+    saves it to .env and registers its free models. The key is never
+    returned or logged — the report carries only a masked form."""
+    key = (payload.get("key") or "").strip()
+    provider = (payload.get("provider") or "").strip() or None
+    if not key:
+        return JSONResponse({"ok": False, "error": "No key given."},
+                            status_code=400)
+    return api_setup.setup_api_key(key, provider)
+
+
+@app.get("/api/api-health")
+def get_api_health():
+    return api_health.load_report()
+
+
+@app.post("/api/api-health/check")
+def run_api_health_check():
+    return api_health.check_all()
+
+
+@app.get("/api/discovered-models")
+def get_discovered_models():
+    return model_discovery.load_discovered()
+
+
+@app.post("/api/discovered-models/check")
+def run_discovery():
+    return model_discovery.discover()
 
 
 def _no_model_message(capability: str) -> str:
@@ -346,3 +382,38 @@ if __name__ == "__main__":
 
     port = int(os.environ.get("PORT", "8000"))
     uvicorn.run(app, host="0.0.0.0", port=port)
+
+
+# Background watchers: API health every 6 hours, free-model discovery
+# once a day. Both write their reports to data/ (served by the endpoints
+# above) and never interrupt a chat. A failed check is logged, not
+# retried — the next scheduled run picks it up.
+def _background_watchers() -> None:
+    import threading
+    import time
+
+    def loop() -> None:
+        cycle = 0
+        while True:
+            try:
+                api_health.check_all()
+            except Exception as error:  # noqa: BLE001 - a failed check must not kill the thread
+                print(f"[api-health] check failed: {error}", flush=True)
+            cycle += 1
+            # Discovery once a day (every 4th health cycle).
+            if cycle % 4 == 0:
+                try:
+                    model_discovery.discover()
+                except Exception as error:  # noqa: BLE001 - same as above
+                    print(f"[discovery] check failed: {error}", flush=True)
+            for _ in range(6 * 60 * 60):
+                time.sleep(1)
+
+    thread = threading.Thread(target=loop, daemon=True,
+                              name="api-watchers")
+    thread.start()
+
+
+@app.on_event("startup")
+def _start_background_watchers():
+    _background_watchers()

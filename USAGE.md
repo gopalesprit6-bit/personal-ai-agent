@@ -249,3 +249,63 @@ into a password field — logins go through the vault (Saved Logins) only.
 It works on Chrome/Chromium. The tools are `list_browser_tabs`,
 `read_browser_tab`, `navigate_browser_tab`, `click_browser_tab`,
 `type_browser_tab`, `screenshot_browser_tab` (30 tools total now).
+
+## 14. Add an API key (the agent sets everything up itself)
+
+No more editing .env by hand. Open the agent page and use the **"Add API
+key"** panel: paste the key, pick the provider (or leave it on
+Auto-detect), and click Add. The agent:
+
+1. Detects the provider — first by the key's prefix (most keys have a
+   distinctive one), then by testing the key against the providers'
+   /v1/models endpoints. The first provider that answers 200 is the one.
+2. Saves the key to .env on this machine only (replacing the old line if
+   the provider already has one) and picks it up at once — no restart.
+3. Registers the provider's free models in models.json, skipping ones
+   already there. "Free" comes from the provider's own pricing when it
+   returns it (OpenRouter), otherwise from the known-free list.
+4. If no provider accepts the key, it tells you what it tried instead of
+   guessing.
+
+The key is never shown in full anywhere (only a masked form like
+`gsk_...1Lly`) and never leaves this machine except to the provider's
+own API when testing it. You can also add a key from chat ("add this
+key ..."), but the panel is safer — a key pasted in chat is saved in the
+history log. Supported providers: Groq, Gemini, NVIDIA NIM, OpenRouter,
+DeepSeek, Venice, Cerebras, Together, Mistral, OpenAI, Anthropic, xAI,
+Hugging Face. Providers with no standing free tier (OpenAI, Anthropic,
+DeepSeek, xAI, Venice, Hugging Face) are added with a plain note that
+they run on credits.
+
+## 15. API health watcher (keys, credits, retired models)
+
+The **"API health"** panel shows the state of every API key in .env.
+A background thread checks every 6 hours, and you can click "Check now"
+any time. For each provider it reports:
+
+- Does the key still work? (200 = working, 401/403 = invalid/expired,
+  429 = rate-limited.)
+- Which registered models are no longer in the provider's current model
+  list (retired — verified live, e.g. NVIDIA answered HTTP 410 "Gone"
+  for its retired models). Gemini ids carry a `models/` prefix in the
+  live list, so the check strips it before comparing.
+- Remaining credits, but only where the provider exposes them —
+  OpenRouter's /v1/auth/key returns usage and limit. Most providers
+  (Groq, Gemini, NVIDIA, Venice) do not expose a quota endpoint, and the
+  report says so instead of guessing.
+
+Only problems are listed first; a working key is one line. The report
+lives in data/api-health.json (GET /api/api-health).
+
+## 16. New free models (found on the internet)
+
+The **"New free models"** panel lists free models you do not have yet.
+A background search runs once a day (and you can click "Search now"):
+it checks OpenRouter's live free list ($0 prompt price) and searches the
+web for newly free offers, then compares against models.json and reports
+only what is new, with where to get the key. It never adds anything on
+its own — a key needs your own account, so you create it on the
+provider's site and add it with "Add API key". "Free" changes
+constantly, so every candidate carries its source and the date it was
+found. The report lives in data/discovered-models.json
+(GET /api/discovered-models).

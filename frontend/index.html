@@ -107,6 +107,43 @@
     <ul id="historyList"></ul>
     <div class="hint">History is a log of past chats. Clearing it does NOT erase memory — what the agent remembers stays in the Memory panel.</div>
   </details>
+  <details id="apiKeyPanel">
+    <summary>Add API key (new provider, new models)</summary>
+    <label>API key <input id="apiKeyInput" type="password" placeholder="Paste the API key here"></label>
+    <label>Provider <select id="apiKeyProvider">
+      <option value="auto">Auto-detect</option>
+      <option value="groq">Groq</option>
+      <option value="gemini">Google Gemini</option>
+      <option value="nvidia">NVIDIA NIM</option>
+      <option value="openrouter">OpenRouter</option>
+      <option value="deepseek">DeepSeek</option>
+      <option value="venice">Venice.ai</option>
+      <option value="cerebras">Cerebras</option>
+      <option value="together">Together AI</option>
+      <option value="mistral">Mistral AI</option>
+      <option value="openai">OpenAI</option>
+      <option value="anthropic">Anthropic</option>
+      <option value="xai">xAI</option>
+      <option value="huggingface">Hugging Face</option>
+    </select></label>
+    <button class="primary" id="apiKeyAdd">Add key</button>
+    <span id="apiKeyMsg" class="hint"></span>
+    <div class="hint">The agent detects the provider, saves the key to .env on this machine only, and registers its free models. The key is never shown in full and never leaves this machine except to the provider's own API when testing it.</div>
+  </details>
+  <details id="apiHealthPanel">
+    <summary>API health (keys, credits, retired models)</summary>
+    <button id="apiHealthCheck">Check now</button>
+    <span id="apiHealthMsg" class="hint"></span>
+    <ul id="apiHealthList"></ul>
+    <div class="hint">Checked automatically every 6 hours. Only problems are listed first — a working key is one line. Credits are shown only where the provider exposes them (OpenRouter does; most others do not).</div>
+  </details>
+  <details id="discoveredPanel">
+    <summary>New free models (found on the internet)</summary>
+    <button id="discoveredCheck">Search now</button>
+    <span id="discoveredMsg" class="hint"></span>
+    <ul id="discoveredList"></ul>
+    <div class="hint">Searched automatically once a day. Only models you do not have yet are listed. To use one, get its key from the provider's site (link shown) and add it with "Add API key" above.</div>
+  </details>
 </div>
 
 <div id="visibleWrap">
@@ -377,6 +414,93 @@ document.getElementById('historyClear').addEventListener('click', async () => {
 });
 
 document.getElementById('historyPanel').addEventListener('toggle', e => { if (e.target.open) loadHistory(); });
+
+async function addApiKey() {
+  const key = document.getElementById('apiKeyInput').value.trim();
+  const provider = document.getElementById('apiKeyProvider').value;
+  const msg = document.getElementById('apiKeyMsg');
+  if (!key) { msg.textContent = 'Paste a key first.'; return; }
+  msg.textContent = 'Detecting provider…';
+  try {
+    const res = await fetch('/api/add-key', {method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({key, provider})});
+    const data = await res.json();
+    if (!data.ok) { msg.textContent = data.error || 'Could not add the key.'; return; }
+    const added = (data.added_models || []).join(', ') || 'none new';
+    const already = (data.already_present || []).length;
+    msg.textContent = data.provider_name + ' added (' + data.masked_key + '). Models added: ' + added + (already ? ' (' + already + ' already there).' : '.') + (data.note ? ' ' + data.note : '');
+    document.getElementById('apiKeyInput').value = '';
+    loadModels();
+  } catch (e) { msg.textContent = 'Backend unreachable.'; }
+}
+
+document.getElementById('apiKeyAdd').addEventListener('click', addApiKey);
+
+async function loadApiHealth() {
+  const list = document.getElementById('apiHealthList');
+  const msg = document.getElementById('apiHealthMsg');
+  try {
+    const res = await fetch('/api/api-health');
+    const data = await res.json();
+    list.innerHTML = '';
+    if (!data.providers) { list.innerHTML = '<li>No health check has run yet — click "Check now".</li>'; return; }
+    msg.textContent = data.checked_at ? ('Last checked: ' + data.checked_at.slice(0, 16).replace('T', ' ')) : '';
+    for (const p of data.providers) {
+      const li = document.createElement('li');
+      let text = (p.provider_name || p.key_env) + ': ' + p.status;
+      if (p.retired && p.retired.length) text += ' — retired: ' + p.retired.join(', ');
+      if (p.quota && p.quota.limit) text += ' — credits used ' + p.quota.usage + ' of ' + p.quota.limit;
+      li.textContent = text;
+      list.appendChild(li);
+    }
+    if (!data.providers.length) list.innerHTML = '<li>No hosted models registered.</li>';
+  } catch (e) {
+    list.innerHTML = '<li>Backend unreachable.</li>';
+  }
+}
+
+document.getElementById('apiHealthCheck').addEventListener('click', async () => {
+  const msg = document.getElementById('apiHealthMsg');
+  msg.textContent = 'Checking…';
+  try {
+    await fetch('/api/api-health/check', {method: 'POST'});
+    loadApiHealth();
+  } catch (e) { msg.textContent = 'Backend unreachable.'; }
+});
+
+document.getElementById('apiHealthPanel').addEventListener('toggle', e => { if (e.target.open) loadApiHealth(); });
+
+async function loadDiscovered() {
+  const list = document.getElementById('discoveredList');
+  const msg = document.getElementById('discoveredMsg');
+  try {
+    const res = await fetch('/api/discovered-models');
+    const data = await res.json();
+    list.innerHTML = '';
+    if (!data.candidates) { list.innerHTML = '<li>No search has run yet — click "Search now".</li>'; return; }
+    msg.textContent = data.found_at ? ('Last searched: ' + data.found_at.slice(0, 16).replace('T', ' ')) : '';
+    for (const c of data.candidates) {
+      const li = document.createElement('li');
+      li.textContent = (c.provider_name || c.provider) + ': ' + (c.model_id || 'provider lead') + ' — ' + (c.why_free || '') + (c.get_key ? ' Get a key: ' + c.get_key : '');
+      list.appendChild(li);
+    }
+    if (!data.candidates.length) list.innerHTML = '<li>No new free models found.</li>';
+  } catch (e) {
+    list.innerHTML = '<li>Backend unreachable.</li>';
+  }
+}
+
+document.getElementById('discoveredCheck').addEventListener('click', async () => {
+  const msg = document.getElementById('discoveredMsg');
+  msg.textContent = 'Searching…';
+  try {
+    await fetch('/api/discovered-models/check', {method: 'POST'});
+    loadDiscovered();
+  } catch (e) { msg.textContent = 'Backend unreachable.'; }
+});
+
+document.getElementById('discoveredPanel').addEventListener('toggle', e => { if (e.target.open) loadDiscovered(); });
 
 document.getElementById('vaultPanel').addEventListener('toggle', e => { if (e.target.open) loadVault(); });
 document.getElementById('memoryPanel').addEventListener('toggle', e => { if (e.target.open) loadMemory(); });

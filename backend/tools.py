@@ -356,6 +356,10 @@ TOOLS = {
         "type_browser_tab", tab=tab, selector=selector, text=text),
     "screenshot_browser_tab": lambda tab, name="browser-tab.png": _cdp(
         "screenshot_browser_tab", tab=tab, name=name),
+    "setup_api_key": lambda key, provider="auto": _api_setup(
+        "setup_api_key", key=key, provider_hint=provider),
+    "check_api_health": lambda: _api_health("check_all"),
+    "discover_free_models": lambda: _discovery("discover"),
 }
 
 
@@ -399,7 +403,28 @@ def _cdp(function: str, **kwargs):
     return getattr(cdp, function)(**kwargs)
 
 
-TOOL_HELP = """You have thirty tools. Reply with exactly one JSON object per step:
+def _api_setup(function: str, **kwargs):
+    """Call an API-key setup function (see api_setup.py)."""
+    import api_setup
+
+    return getattr(api_setup, function)(**kwargs)
+
+
+def _api_health(function: str, **kwargs):
+    """Call an API health function (see api_health.py)."""
+    import api_health
+
+    return getattr(api_health, function)(**kwargs)
+
+
+def _discovery(function: str, **kwargs):
+    """Call a free-model discovery function (see model_discovery.py)."""
+    import model_discovery
+
+    return getattr(model_discovery, function)(**kwargs)
+
+
+TOOL_HELP = """You have thirty-three tools. Reply with exactly one JSON object per step:
 {"thought": "one short sentence", "tool": "<name>", "args": {...}}
 or, when you are done, {"thought": "...", "tool": "final", "args": {"answer": "your reply"}}.
 Tool names and their args:
@@ -433,6 +458,9 @@ Tool names and their args:
 - click_browser_tab: {"tab": "1", "selector": "button.submit"} (clicks an element in the user's tab)
 - type_browser_tab: {"tab": "1", "selector": "input[name=q]", "text": "what to type"} (types into a field in the user's tab; never into password fields)
 - screenshot_browser_tab: {"tab": "1", "name": "page.png"} (screenshots the user's tab into the workspace folder)
+- setup_api_key: {"key": "the API key", "provider": "auto or a provider name"} (detects the provider, saves the key to .env, registers its free models; prefer the "Add API key" panel in the UI — a key pasted in chat is saved in the history log)
+- check_api_health: {} (checks every API key in .env: still working, retired models, remaining credits where the provider exposes them)
+- discover_free_models: {} (searches for free models not yet registered, with where to get the key)
 Never run destructive commands. Keep files inside the workspace folder.
 Writing files: write_file REPLACES the whole file, so write the FULL report in ONE write_file call. To add another section later, use append_file - a second write_file would destroy what you already wrote. Never write a placeholder (like "content will be generated" or "<Report content...>") - always write the real content you gathered. If a write is refused because it would destroy a larger file, read the file first, then write the full content again.
 Research first: before answering a question or doing a task that mentions a website, project, repo, package, image, model, or error, search for it (web_search, read_github_repo, find_github_link, list_github_repos, search_github_repos, search_docker_hub, search_pypi, search_npm, search_huggingface, search_stackoverflow, latest_github_release, or research_all) and use what you find. Do not guess when a real source exists. When the task asks for the latest version of a tool or project, call latest_github_release on its GitHub repo for the exact tag — never guess a version from web search snippets. If a website link is given, trace it to its GitHub repo with find_github_link and read that repo too - the website may be wrong or outdated. If the site links only to a GitHub profile, use list_github_repos on that username and pick the repo whose name, description or homepage matches the site. If the site has no GitHub link at all, use search_github_repos with the project/site name and distinctive words from the site. Your own workspace folder is NEVER the project repo: if you cannot find the repo, say so plainly and list what you tried, instead of reading your own workspace files as if they were the project.

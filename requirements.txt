@@ -3,6 +3,10 @@ uvicorn>=0.32
 httpx>=0.28
 python-dotenv>=1.0
 playwright>=1.49
+websocket-client>=1.8
+# websocket-client is what backend/cdp.py uses to talk to the user's own
+# Chrome tabs (port 9222). Without it, list_browser_tabs still works
+# (plain HTTP) but every read/click/type/screenshot on a tab fails.
 cryptography>=42
 # cryptography is the vault's preferred encryption backend (Fernet). When it
 # is not installed the vault uses a clearly-labelled stdlib fallback instead,

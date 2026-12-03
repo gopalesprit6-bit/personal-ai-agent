@@ -155,6 +155,7 @@ Each step is one JSON object with these keys:
           latest_github_release, research_all,
           list_browser_tabs, read_browser_tab, navigate_browser_tab,
           click_browser_tab, type_browser_tab, screenshot_browser_tab,
+          setup_api_key, check_api_health, discover_free_models,
           or "decide" when the exact tool call needs a model to decide it
           at run time (for example when the next command depends on the
           previous step's output),
@@ -189,6 +190,9 @@ Use EXACTLY these argument names (a wrong name makes the call fail):
   - click_browser_tab: {"tab": "1", "selector": "button.submit"}
   - type_browser_tab: {"tab": "1", "selector": "input[name=q]", "text": "what to type"} (never into password fields)
   - screenshot_browser_tab: {"tab": "1", "name": "page.png"}
+  - setup_api_key: {"key": "the API key", "provider": "auto or a provider name"} (detects the provider, saves the key to .env, registers its free models)
+  - check_api_health: {} (checks every API key: still working, retired models, remaining credits)
+  - discover_free_models: {} (finds free models not yet registered)
 Reply with ONLY a JSON array of such objects, nothing else.
 User's own browser: when the task is about a page in HIS browser (he says "this tab", "my browser", "I'm stuck on this question", or names a site he is using like TryHackMe), plan with the USER-BROWSER tools, not the agent's own browser: first list_browser_tabs, then read_browser_tab on the tab he means, then act on that tab (click_browser_tab / type_browser_tab / navigate_browser_tab / screenshot_browser_tab). If list_browser_tabs says Chrome is not reachable, the plan must stop at telling him to start Chrome with the "Chrome (AI Agent)" launcher — the agent cannot see his tabs without it.
 Research first: if the task mentions a website, project, repo, package, Docker image, AI model, or an error, make the FIRST step a research step (research_all, or the specific tool) and use what it finds in the later steps. Do not guess when a real source exists. If the task asks for the latest version of a tool or project, use latest_github_release on its GitHub repo for the exact tag — never guess a version from web search snippets. If a website link is given, trace it to its GitHub repo with find_github_link and read that repo too. If the site links only to a GitHub profile, list that user's repos with list_github_repos and pick the repo matching the site; if the site has no GitHub link at all, search GitHub with search_github_repos. Your own workspace folder is NEVER the project repo: if you cannot find the repo, say so plainly and list what you tried, instead of reading your own workspace files as if they were the project.
