@@ -99,6 +99,13 @@
     <ul id="memoryList"></ul>
     <div class="hint">You can also say "remember that …" in chat. Memory is read at the start of every chat, so the agent can answer from it.</div>
   </details>
+  <details id="historyPanel">
+    <summary>History (past chats)</summary>
+    <button id="historyClear">Clear all history</button>
+    <span id="historyMsg" class="hint"></span>
+    <ul id="historyList"></ul>
+    <div class="hint">History is a log of past chats. Clearing it does NOT erase memory — what the agent remembers stays in the Memory panel.</div>
+  </details>
 </div>
 
 <div id="visibleWrap">
@@ -322,6 +329,43 @@ document.getElementById('memorySave').addEventListener('click', async () => {
     if (res.ok) { document.getElementById('memoryFact').value = ''; loadMemory(); }
   } catch (e) { msg.textContent = 'Backend unreachable.'; }
 });
+
+async function loadHistory() {
+  const list = document.getElementById('historyList');
+  const msg = document.getElementById('historyMsg');
+  try {
+    const res = await fetch('/api/history?limit=50');
+    const data = await res.json();
+    list.innerHTML = '';
+    for (const h of data.history) {
+      const li = document.createElement('li');
+      const when = h.time ? h.time.slice(0, 16).replace('T', ' ') : '';
+      const userText = (h.user || '').slice(0, 120);
+      const answerText = (h.assistant || '').slice(0, 200);
+      li.innerHTML = '<b>' + esc(when) + ' · ' + esc(h.mode || '') + '</b><br>'
+        + '<span>You: ' + esc(userText) + '</span><br>'
+        + '<span>Agent: ' + esc(answerText) + '</span>';
+      list.appendChild(li);
+    }
+    if (!data.history.length) list.innerHTML = '<li>No history yet.</li>';
+    msg.textContent = '';
+  } catch (e) {
+    list.innerHTML = '<li>Backend unreachable.</li>';
+  }
+}
+
+document.getElementById('historyClear').addEventListener('click', async () => {
+  const msg = document.getElementById('historyMsg');
+  if (!confirm('Delete ALL chat history? Memory (what the agent remembers) is NOT affected.')) return;
+  try {
+    const res = await fetch('/api/history', {method: 'DELETE'});
+    const data = await res.json();
+    msg.textContent = res.ok ? ('Cleared ' + (data.deleted || 0) + ' chats.') : 'Could not clear.';
+    loadHistory();
+  } catch (e) { msg.textContent = 'Backend unreachable.'; }
+});
+
+document.getElementById('historyPanel').addEventListener('toggle', e => { if (e.target.open) loadHistory(); });
 
 document.getElementById('vaultPanel').addEventListener('toggle', e => { if (e.target.open) loadVault(); });
 document.getElementById('memoryPanel').addEventListener('toggle', e => { if (e.target.open) loadMemory(); });

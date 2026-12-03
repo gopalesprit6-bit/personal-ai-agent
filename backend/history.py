@@ -38,3 +38,17 @@ def recent(limit: int = 50) -> list[dict]:
         except ValueError:
             continue
     return records
+
+
+def clear() -> int:
+    """Delete all history. Returns how many exchanges were removed.
+
+    This only erases the history LOG (data/history.jsonl). Persistent
+    memory (data/memory.json) is separate and is NOT touched — deleting
+    history does not make the agent forget what it remembers.
+    """
+    if not HISTORY_PATH.exists():
+        return 0
+    count = len(HISTORY_PATH.read_text(encoding="utf-8").splitlines())
+    HISTORY_PATH.unlink()
+    return count

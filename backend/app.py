@@ -68,6 +68,11 @@ def get_history(limit: int = 50):
     return {"history": history.recent(limit)}
 
 
+@app.delete("/api/history")
+def delete_history():
+    return {"deleted": history.clear()}
+
+
 @app.get("/api/new-models")
 def new_models():
     if not NEW_MODELS_PATH.exists():
