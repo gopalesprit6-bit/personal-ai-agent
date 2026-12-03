@@ -77,6 +77,7 @@ import re
 import memory as agent_memory
 from providers import ModelUnavailable, chat
 from registry import available_models
+from security_doctrine import DOCTRINE_PLAN_LINE, DOCTRINE_SUMMARY_LINE
 from style import ANSWER_STYLE, STYLE_SHORT
 from router import CODE_WORDS, VISION_WORDS
 from team import _heuristic_split
@@ -250,6 +251,10 @@ refused because it would destroy a larger file), do NOT plan a workaround
 for the same outcome (no deleting the file first, no redirecting shell
 output into it, no recreating it empty) — report the refusal and move on.""" % MAX_PLAN_STEPS
 
+# Doctrine pointer: ReAct loop + tool matrix (full text lives in
+# security_doctrine.py; the plan prompt carries only this pointer).
+PLAN_PROMPT = PLAN_PROMPT + "\n\n" + DOCTRINE_PLAN_LINE
+
 SUMMARISE_PROMPT = """Write a systematic summary of this finished task.
 Use clear headings: what was asked, what was done (step by step with the
 result of each step), and what is still left or needs the user. Keep every
@@ -267,6 +272,10 @@ commands and code in fenced code blocks, no filler. Never claim you lack
 a capability (such as fetching a page or issuing HTTP requests) that you
 did not actually try — report exactly which steps ran and which did not,
 instead of inventing a limitation."""
+
+# Doctrine pointer: forensic output format (full text lives in
+# security_doctrine.py; the summary prompt carries only this pointer).
+SUMMARISE_PROMPT = SUMMARISE_PROMPT + "\n\n" + DOCTRINE_SUMMARY_LINE
 
 # Prompts used when a piece/step was half-answered or failed and has to be
 # broken down AGAIN (Gopal's rule). The pieces must get SMALLER and SIMPLER

@@ -514,3 +514,42 @@ front of the user):**
   the old fallback behaviour is kept. A legitimate single "decide"
   step (e.g. a login the user must save first) has different step
   text, so it is never mistaken for a failed plan.
+
+## 20. Security doctrine v3.0 (4 Dec 2026)
+
+The user pasted a "PERSONALAIAGENT SYSTEM PROMPT v3.0 — Autonomous
+Offensive Security & Architecture Engine" and asked for the agent's
+system prompt to follow that structure: use all the world's tools as
+per the question, keep working until output comes, give 100%.
+
+- **One module, pointers everywhere:** the doctrine lives in full
+  in ONE new module, `backend/security_doctrine.py` — identity,
+  §0 ReAct loop (THOUGHT → ACTION → OBSERVATION → REPEAT until
+  verified ground truth or every vector exhausted), §1 tool arsenal
+  matrix, §2 cognitive algorithm (input classification, lens
+  selection, 4-layer adversarial filter, CVSS severity 0–100),
+  §3 forensic output grammar, and the tool-calling JSON schema.
+  Prompts carry only short pointers: `SYSTEM_PROMPT` gets
+  `DOCTRINE_SHORT`, `PLAN_PROMPT` gets `DOCTRINE_PLAN_LINE`,
+  `SUMMARISE_PROMPT` gets `DOCTRINE_SUMMARY_LINE`. The doctrine is
+  never duplicated in full across prompts.
+- **Attribution correction:** the pasted prompt credited the agent
+  to "Kindo". That is wrong — Kindo is DeepHat's company, not this
+  agent's maker. PersonalAiAgent is the user's own self-hosted
+  agent and carries no vendor attribution anywhere in `backend/`.
+- **Tool schema built from the real tools:** the schema in the
+  doctrine is generated from a `TOOL_SCHEMAS` dict covering all 34
+  real tools with their exact arg shapes, and the test suite
+  enforces that every listed tool exists in `tools.py` — no
+  invented tools.
+- **Boundaries kept (non-negotiable):** the ReAct loop stops at a
+  real block (login, one-time code, human decision, payment) and
+  never invents credentials, never bypasses a block, never repeats
+  a failing call unchanged, and runs inside the existing retry
+  depth limits. Active probing/scanning/detection only on systems
+  the user owns or is explicitly authorised to test; external or
+  unauthorised targets get passive reconnaissance and threat
+  modelling only. Detection over exploitation — never `--dump`,
+  `--os-shell`, data-extraction or destructive payloads; never
+  extract user data (names, emails) from a site — the ProcureX
+  guard stays.

@@ -12,6 +12,7 @@ import json
 import memory as agent_memory
 from providers import ModelUnavailable
 from registry import find_model, get_model
+from security_doctrine import DOCTRINE_SHORT
 from style import ANSWER_STYLE
 from tools import TOOL_HELP, TOOLS
 
@@ -78,7 +79,7 @@ SYSTEM_PROMPT = (
     "tool actually returned. If a tool refuses an operation, do NOT achieve "
     "the same outcome another way (for example, do not delete a file and "
     "recreate it empty after a write was refused). Report the refusal and "
-    "move on.\n" + TOOL_HELP + "\n\n" + ANSWER_STYLE
+    "move on.\n" + TOOL_HELP + "\n\n" + ANSWER_STYLE + "\n\n" + DOCTRINE_SHORT
 )
 
 
