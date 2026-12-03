@@ -89,17 +89,22 @@ def build_launch(command: str) -> dict:
         "# Tools like cowsay live in /usr/games, which a non-login shell\n"
         "# does not have on PATH — add the tool directories first.\n"
         "export PATH=\"$PATH:/usr/games:/usr/local/games:/usr/sbin:/sbin\"\n"
+        "echo \"========== Visible terminal — command output below ==========\"\n"
         f"{{ {command}; }} 2>&1 | tee {log}\n"
         f"echo {DONE_MARKER} >> {log}\n"
+        "echo\n"
+        "echo \"---------- Done. Press Enter to close this window. ----------\"\n"
+        "read -r\n"
     )
     env = {"DISPLAY": display, "XAUTHORITY": xauth}
     # Kali 2026.2's xfce desktop ships qterminal, NOT xfce4-terminal
     # (and no xterm/gnome-terminal). Try each emulator in order and use
-    # the first one actually installed on PATH. qterminal has no --hold
-    # flag, so the script is run under "bash -c" with a trailing read
-    # that keeps the window open after the command finishes (the done
-    # marker is already written by then, so the agent still gets its
-    # result).
+    # the first one actually installed on PATH. The runner script itself
+    # ends with a `read`, so the window stays open after the command
+    # finishes — the launch is just `bash <script>`, with no nested
+    # quoting for the terminal to mangle (an earlier `bash -c '...; read
+    # -p ...'` form left users staring at a bare "Press Enter to close"
+    # prompt with no command output visible).
     import shutil
 
     for term in ("xfce4-terminal", "xterm", "gnome-terminal",
@@ -111,8 +116,7 @@ def build_launch(command: str) -> dict:
         elif term == "xterm":
             argv = [term, "-hold", "-e", f"bash {script}"]
         elif term == "qterminal":
-            argv = [term, "-e",
-                    f"bash -c '{script}; echo; read -p \"Press Enter to close...\"'"]
+            argv = [term, "-e", f"bash {script}"]
         elif term == "x-terminal-emulator":
             argv = [term, "-e", f"bash {script}"]
         else:
