@@ -13,6 +13,7 @@ instead of a guessed answer.
 import base64
 import html
 import json
+import os
 import re
 import urllib.error
 import urllib.parse
@@ -45,14 +46,23 @@ def _fetch_text(url: str, accept: str = "*/*") -> str:
 
 
 def _fetch_json(url: str):
-    """Fetch a URL and parse it as JSON; returns None on failure."""
-    request = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": _USER_AGENT,
-            "Accept": "application/vnd.github+json",
-        },
-    )
+    """Fetch a URL and parse it as JSON; returns None on failure.
+
+    For GitHub API URLs, sends a GITHUB_TOKEN (from the .env) when one
+    is set: unauthenticated GitHub calls are limited to 60/hour per IP
+    (shared IPs hit it fast), while an authenticated call gets
+    5,000/hour. Without a token the call still works, just with the
+    lower limit. A classic personal access token with no scopes is
+    enough for public repos.
+    """
+    headers = {
+        "User-Agent": _USER_AGENT,
+        "Accept": "application/vnd.github+json",
+    }
+    token = os.environ.get("GITHUB_TOKEN", "").strip()
+    if token and url.startswith(_GITHUB_API):
+        headers["Authorization"] = f"Bearer {token}"
+    request = urllib.request.Request(url, headers=headers)
     try:
         with urllib.request.urlopen(request, timeout=_HTTP_TIMEOUT) as response:
             return json.loads(response.read().decode("utf-8", errors="replace"))
@@ -187,6 +197,43 @@ def read_github_repo(repo: str, max_files: int = 20) -> str:
     return "\n".join(lines)
 
 
+def latest_github_release(repo: str) -> str:
+    """Return the LATEST release of a PUBLIC GitHub repo: tag + date + link.
+
+    Takes a repo URL (https://github.com/owner/repo) or an owner/repo
+    slug. Uses the public GitHub releases API with no token — this is
+    the exact version number, not a web-search guess, so use it whenever
+    a task asks for the latest version of a tool or project that lives
+    on GitHub (for example "latest Ollama version" -> ollama/ollama).
+    A repo with no releases, or a private/missing repo, returns a clear
+    error instead of a guessed version.
+    """
+    parsed = _parse_repo(repo)
+    if parsed is None:
+        return (
+            f"Could not understand the repo {repo!r}. "
+            "Give a GitHub URL or an owner/repo slug."
+        )
+    owner, name = parsed
+    data = _fetch_json(
+        f"{_GITHUB_API}/repos/{owner}/{name}/releases/latest"
+    )
+    if not data or not isinstance(data, dict) or not data.get("tag_name"):
+        return (
+            f"Could not find a latest release for GitHub repo "
+            f"{owner}/{name}: it may have no releases, or be private, "
+            f"missing, or GitHub is unreachable. Do not guess a version."
+        )
+    lines = [
+        f"Latest release of {owner}/{name}: {data['tag_name']}",
+        f"Release name: {data.get('name') or '(none)'}",
+        f"Published: {data.get('published_at') or '(unknown date)'}",
+        f"URL: {data.get('html_url') or ''}",
+    ]
+    _log("latest_github_release", f"{owner}/{name} -> {data['tag_name']}")
+    return "\n".join(lines)
+
+
 def find_github_link(page_url: str) -> str:
     """Fetch a web page and return the GitHub repo (or owner profile) in it.
 
@@ -270,6 +317,31 @@ def list_github_repos(username: str, max_repos: int = 30) -> str:
             lines.append(f"  Homepage: {homepage}")
     _log("list_github_repos", username)
     return "\n".join(lines)
+
+
+def _top_repo_for_query(query: str):
+    """Best-matching public GitHub repo slug for a query, or None.
+
+    Strips "latest version/release" words first so the search uses the
+    project name, then returns the top search hit's full_name.
+    """
+    cleaned = re.sub(
+        r"\b(latest|newest|current|version|release|releases|update)\b",
+        " ",
+        query,
+        flags=re.IGNORECASE,
+    )
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    if not cleaned:
+        return None
+    url = (
+        f"{_GITHUB_API}/search/repositories?q="
+        f"{urllib.parse.quote_plus(cleaned)}&per_page=1"
+    )
+    data = _fetch_json(url)
+    if not data or not data.get("items"):
+        return None
+    return data["items"][0].get("full_name") or None
 
 
 def search_github_repos(query: str, max_results: int = 5) -> str:
@@ -425,8 +497,23 @@ def research_all(query: str) -> str:
     """
     parts = []
     parts.append(web_search(query, max_results=3))
+    # "Latest version/release" questions: web snippets rarely carry the
+    # exact version, so ask the GitHub releases API directly. If the
+    # query names a repo, use it; otherwise search GitHub for the
+    # project and use the top hit.
+    lowered = query.lower()
+    if "latest" in lowered and ("version" in lowered or "release" in lowered):
+        slug = None
+        if _parse_repo(query) is not None:
+            owner, name = _parse_repo(query)
+            slug = f"{owner}/{name}"
+        else:
+            slug = _top_repo_for_query(query)
+        if slug:
+            parts.append(latest_github_release(slug))
     if _parse_repo(query) is not None or "github" in query.lower():
         parts.append(read_github_repo(query))
+        parts.append(latest_github_release(query))
     parts.append(search_github_repos(query, max_results=3))
     parts.append(search_docker_hub(query, max_results=3))
     parts.append(search_huggingface(query, max_results=3))
