@@ -220,3 +220,32 @@ individual tools are `web_search`, `read_github_repo`,
 `search_huggingface`, and `search_stackoverflow`. All of them are free
 and need no API key. If a source is unreachable, the agent says so
 instead of inventing an answer.
+
+## 13. Help me with my browser (the agent works on YOUR tabs)
+
+When you are stuck on a page in your own Chrome — a TryHackMe question, a
+form, an API key page like NVIDIA — the agent can open that tab, solve it
+there while you watch, and then explain in chat how it did it, so you
+learn it and don't get stuck on the next one.
+
+How it works: the agent talks to Chrome through its DevTools Protocol
+(CDP) on port 9222. Chrome only allows this when it was started with the
+remote-debugging flag, so:
+
+1. **Start Chrome with the "Chrome (AI Agent)" launcher** (on the Kali
+   desktop). It restarts Chrome with `--remote-debugging-port=9222` and
+   your tabs are restored. If you open Chrome normally, the agent cannot
+   see your tabs and will say so plainly.
+2. In the agent, click **"Help me with my browser"** (next to the mode
+   buttons) — it switches to Orchestrate → Do a task and fills in the
+   request. Or just type in Orchestrate: "I'm stuck on this tab, help me".
+3. The agent lists your tabs, reads the one you mean, does the steps
+   there (click, type, navigate, screenshot) while you watch the tab, and
+   ends with a **"Seekhne ke liye"** section: each step, WHAT was done,
+   WHY it was needed, and the one concept to remember.
+
+Rules: the agent only touches a tab when you ask it to. It never types
+into a password field — logins go through the vault (Saved Logins) only.
+It works on Chrome/Chromium. The tools are `list_browser_tabs`,
+`read_browser_tab`, `navigate_browser_tab`, `click_browser_tab`,
+`type_browser_tab`, `screenshot_browser_tab` (30 tools total now).
