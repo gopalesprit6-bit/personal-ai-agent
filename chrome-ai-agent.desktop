@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Chrome (AI Agent)
+Comment=Chrome with the debugging port so the personal AI agent can help on your tabs
+Exec=/home/kali/chrome-ai-agent.sh
+Icon=google-chrome
+Terminal=false
+Categories=Network;WebBrowser;

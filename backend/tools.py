@@ -346,6 +346,16 @@ TOOLS = {
     "search_stackoverflow": lambda query, max_results=5: _research("search_stackoverflow", query=query, max_results=max_results),
     "latest_github_release": lambda repo: _research("latest_github_release", repo=repo),
     "research_all": lambda query: _research("research_all", query=query),
+    "list_browser_tabs": lambda: _cdp("list_browser_tabs"),
+    "read_browser_tab": lambda tab: _cdp("read_browser_tab", tab=tab),
+    "navigate_browser_tab": lambda tab, url: _cdp(
+        "navigate_browser_tab", tab=tab, url=url),
+    "click_browser_tab": lambda tab, selector: _cdp(
+        "click_browser_tab", tab=tab, selector=selector),
+    "type_browser_tab": lambda tab, selector, text: _cdp(
+        "type_browser_tab", tab=tab, selector=selector, text=text),
+    "screenshot_browser_tab": lambda tab, name="browser-tab.png": _cdp(
+        "screenshot_browser_tab", tab=tab, name=name),
 }
 
 
@@ -381,7 +391,15 @@ def _research(function: str, **kwargs):
     return getattr(research, function)(**kwargs)
 
 
-TOOL_HELP = """You have twenty-four tools. Reply with exactly one JSON object per step:
+def _cdp(function: str, **kwargs):
+    """Call a user-browser tool (see cdp.py: the user's own Chrome tabs).
+    Imported lazily to keep tools.py importable on its own."""
+    import cdp
+
+    return getattr(cdp, function)(**kwargs)
+
+
+TOOL_HELP = """You have thirty tools. Reply with exactly one JSON object per step:
 {"thought": "one short sentence", "tool": "<name>", "args": {...}}
 or, when you are done, {"thought": "...", "tool": "final", "args": {"answer": "your reply"}}.
 Tool names and their args:
@@ -409,6 +427,12 @@ Tool names and their args:
 - search_stackoverflow: {"query": "error or question"} (searches Stack Overflow)
 - latest_github_release: {"repo": "owner/repo or a GitHub URL"} (returns the EXACT latest release tag + date of a PUBLIC GitHub repo — use it when a task asks for the latest version of a tool or project, e.g. "latest Ollama version" → ollama/ollama; never guess a version from web search snippets)
 - research_all: {"query": "the topic"} (searches web + GitHub + Docker + Hugging Face + Stack Overflow at once)
+- list_browser_tabs: {} (lists the user's open Chrome tabs with numbers — use this first when the user is stuck on a page in his own browser)
+- read_browser_tab: {"tab": "1 or a URL/title fragment"} (reads a tab's page text — what the user sees)
+- navigate_browser_tab: {"tab": "1", "url": "https://example.com"} (opens a URL in the user's tab)
+- click_browser_tab: {"tab": "1", "selector": "button.submit"} (clicks an element in the user's tab)
+- type_browser_tab: {"tab": "1", "selector": "input[name=q]", "text": "what to type"} (types into a field in the user's tab; never into password fields)
+- screenshot_browser_tab: {"tab": "1", "name": "page.png"} (screenshots the user's tab into the workspace folder)
 Never run destructive commands. Keep files inside the workspace folder.
 Writing files: write_file REPLACES the whole file, so write the FULL report in ONE write_file call. To add another section later, use append_file - a second write_file would destroy what you already wrote. Never write a placeholder (like "content will be generated" or "<Report content...>") - always write the real content you gathered. If a write is refused because it would destroy a larger file, read the file first, then write the full content again.
 Research first: before answering a question or doing a task that mentions a website, project, repo, package, image, model, or error, search for it (web_search, read_github_repo, find_github_link, list_github_repos, search_github_repos, search_docker_hub, search_pypi, search_npm, search_huggingface, search_stackoverflow, latest_github_release, or research_all) and use what you find. Do not guess when a real source exists. When the task asks for the latest version of a tool or project, call latest_github_release on its GitHub repo for the exact tag — never guess a version from web search snippets. If a website link is given, trace it to its GitHub repo with find_github_link and read that repo too - the website may be wrong or outdated. If the site links only to a GitHub profile, use list_github_repos on that username and pick the repo whose name, description or homepage matches the site. If the site has no GitHub link at all, use search_github_repos with the project/site name and distinctive words from the site. Your own workspace folder is NEVER the project repo: if you cannot find the repo, say so plainly and list what you tried, instead of reading your own workspace files as if they were the project.

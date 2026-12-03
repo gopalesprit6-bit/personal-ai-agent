@@ -153,6 +153,8 @@ Each step is one JSON object with these keys:
           list_github_repos, search_github_repos, search_docker_hub,
           search_pypi, search_npm, search_huggingface, search_stackoverflow,
           latest_github_release, research_all,
+          list_browser_tabs, read_browser_tab, navigate_browser_tab,
+          click_browser_tab, type_browser_tab, screenshot_browser_tab,
           or "decide" when the exact tool call needs a model to decide it
           at run time (for example when the next command depends on the
           previous step's output),
@@ -181,7 +183,14 @@ Use EXACTLY these argument names (a wrong name makes the call fail):
   - search_stackoverflow: {"query": "error or question"}
   - latest_github_release: {"repo": "owner/repo or a GitHub URL"}
   - research_all: {"query": "the topic"}
+  - list_browser_tabs: {} (the user's own Chrome tabs — use when he is stuck on a page in his browser)
+  - read_browser_tab: {"tab": "1 or a URL/title fragment"} (reads the tab he is stuck on)
+  - navigate_browser_tab: {"tab": "1", "url": "https://example.com"}
+  - click_browser_tab: {"tab": "1", "selector": "button.submit"}
+  - type_browser_tab: {"tab": "1", "selector": "input[name=q]", "text": "what to type"} (never into password fields)
+  - screenshot_browser_tab: {"tab": "1", "name": "page.png"}
 Reply with ONLY a JSON array of such objects, nothing else.
+User's own browser: when the task is about a page in HIS browser (he says "this tab", "my browser", "I'm stuck on this question", or names a site he is using like TryHackMe), plan with the USER-BROWSER tools, not the agent's own browser: first list_browser_tabs, then read_browser_tab on the tab he means, then act on that tab (click_browser_tab / type_browser_tab / navigate_browser_tab / screenshot_browser_tab). If list_browser_tabs says Chrome is not reachable, the plan must stop at telling him to start Chrome with the "Chrome (AI Agent)" launcher — the agent cannot see his tabs without it.
 Research first: if the task mentions a website, project, repo, package, Docker image, AI model, or an error, make the FIRST step a research step (research_all, or the specific tool) and use what it finds in the later steps. Do not guess when a real source exists. If the task asks for the latest version of a tool or project, use latest_github_release on its GitHub repo for the exact tag — never guess a version from web search snippets. If a website link is given, trace it to its GitHub repo with find_github_link and read that repo too. If the site links only to a GitHub profile, list that user's repos with list_github_repos and pick the repo matching the site; if the site has no GitHub link at all, search GitHub with search_github_repos. Your own workspace folder is NEVER the project repo: if you cannot find the repo, say so plainly and list what you tried, instead of reading your own workspace files as if they were the project.
 Do NOT plan an install step for a tool that may already be installed: just run the command — if it fails with "command not found", THEN install it. Never reinstall a tool that is already there.
 When the task names a URL, use THAT exact URL in every step that needs it. Never substitute a different URL (never example.com, never a guessed URL). If a step needs a URL, copy it from the task.
@@ -200,7 +209,12 @@ result of each step), and what is still left or needs the user. Keep every
 fact from the step results and do not invent new ones. End with the direct
 answer to the task itself, in the language and format the task asked for
 (for example a short Hinglish answer when the task asked for one) — the
-summary alone is not the answer; the user asked for a result, not a report."""
+summary alone is not the answer; the user asked for a result, not a report.
+When the task was solved on the user's own browser tab (a question he was
+stuck on, a page he could not use), add a final section "Seekhne ke liye"
+that teaches him how it was done: each step again, but this time explain
+WHAT was done, WHY it was needed, and the one concept to remember from it,
+so he can solve the next similar question himself without getting stuck."""
 
 # Prompts used when a piece/step was half-answered or failed and has to be
 # broken down AGAIN (Gopal's rule). The pieces must get SMALLER and SIMPLER
@@ -863,6 +877,13 @@ def _decide_tool(step_text: str, context: str) -> dict | None:
         "- browser_type: {\"selector\": \"input[name=q]\", \"text\": \"...\"} "
         "(never into password fields)\n"
         "- browser_screenshot: {\"name\": \"page.png\"}\n"
+        "- list_browser_tabs: {} (the user's own Chrome tabs)\n"
+        "- read_browser_tab: {\"tab\": \"1 or a URL/title fragment\"}\n"
+        "- navigate_browser_tab: {\"tab\": \"1\", \"url\": \"https://...\"}\n"
+        "- click_browser_tab: {\"tab\": \"1\", \"selector\": \"button.submit\"}\n"
+        "- type_browser_tab: {\"tab\": \"1\", \"selector\": \"input[name=q]\", "
+        "\"text\": \"...\"} (never into password fields)\n"
+        "- screenshot_browser_tab: {\"tab\": \"1\", \"name\": \"page.png\"}\n"
         "Never plan a step that asks for, stores, or types a password.\n\n"
         f"Plan step: {step_text}\n\nContext so far:\n{context}"
     )

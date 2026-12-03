@@ -67,6 +67,7 @@
   <button class="mode" data-mode="team">Team</button>
   <button class="mode" data-mode="agent">Agent</button>
   <button class="mode" data-mode="orchestrate">Orchestrate</button>
+  <button class="mode" id="browserHelpBtn" data-mode="orchestrate" title="Stuck on a page in your Chrome? The agent reads that tab, solves it there while you watch, and explains how — so you learn it">Help me with my browser</button>
   <select id="orchKind" title="Orchestrate: answer a question, or do a task" style="display:none">
     <option value="answer">Answer a question</option>
     <option value="task">Do a task</option>
@@ -218,6 +219,16 @@ document.querySelectorAll('button.mode').forEach(btn => {
     document.getElementById('orchKind').style.display =
       (mode === 'orchestrate') ? '' : 'none';
   });
+});
+// "Help me with my browser": switches to Orchestrate (Do a task) and asks
+// the agent to read the user's own Chrome tab and solve what he is stuck
+// on, then explain how — so he learns it. Chrome must be running with the
+// "Chrome (AI Agent)" launcher for the agent to see his tabs.
+document.getElementById('browserHelpBtn').addEventListener('click', () => {
+  const orchKind = document.getElementById('orchKind');
+  orchKind.value = 'task';
+  inputEl.value = "I'm stuck on a page in my own Chrome browser. First list my open Chrome tabs, read the tab I'm stuck on, then solve it there in my tab while I watch, and at the end explain step by step how you did it so I learn it.";
+  inputEl.focus();
 });
 document.getElementById('send').addEventListener('click', send);
 inputEl.addEventListener('keydown', e => {
