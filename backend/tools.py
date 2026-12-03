@@ -8,6 +8,8 @@ Nothing here ever touches files outside the workspace folder.
 import os
 import re
 import subprocess
+import urllib.error
+import urllib.request
 from datetime import datetime
 from pathlib import Path
 
@@ -335,9 +337,41 @@ def list_dir(path: str = ".") -> str:
         return f"Could not list the folder: {error}"
 
 
+def fetch_url(url: str, max_chars: int = 20000) -> str:
+    """Fetch a URL over HTTP(S) and return its status, content type and
+    body text (truncated to max_chars). Use this to inspect a live site's
+    HTML, a JavaScript bundle, or a public API response — the agent's own
+    browser only returns a page title, and the user's browser tabs need
+    the debugging flag, so this is the reliable way to read what a site
+    actually serves. Only http(s) URLs are allowed."""
+    if not isinstance(url, str) or not url.lower().startswith(("http://", "https://")):
+        return f"Could not fetch {url}: only http:// and https:// URLs are allowed."
+    try:
+        request = urllib.request.Request(
+            url, headers={"User-Agent": "Mozilla/5.0 (PersonalAIAgent)"})
+        with urllib.request.urlopen(request, timeout=20) as response:
+            content_type = response.headers.get("Content-Type", "")
+            if "text" not in content_type and "json" not in content_type \
+                    and "javascript" not in content_type:
+                return (f"HTTP {response.status}\nContent-Type: {content_type}\n\n"
+                        "(binary content, not shown)")
+            body = response.read().decode("utf-8", errors="replace")
+            note = ""
+            if len(body) > max_chars:
+                body = body[:max_chars]
+                note = f"\n...(truncated, showing first {max_chars} chars)"
+            _log("fetch_url", f"{url} -> HTTP {response.status}, {len(body)} chars")
+            return f"HTTP {response.status}\nContent-Type: {content_type}\n\n{body}{note}"
+    except urllib.error.HTTPError as error:
+        return f"Could not fetch {url}: HTTP {error.code}"
+    except Exception as error:  # noqa: BLE001 - report any fetch failure plainly
+        return f"Could not fetch {url}: {error}"
+
+
 # The tools the agent loop may call, keyed by the name the model uses.
 TOOLS = {
     "run_shell": run_shell,
+    "fetch_url": fetch_url,
     "run_shell_visible": lambda command, timeout=120: _visible(command, timeout),
     "vault_login": lambda site: _vault_login(site),
     "read_file": read_file,
@@ -439,11 +473,12 @@ def _discovery(function: str, **kwargs):
     return getattr(model_discovery, function)(**kwargs)
 
 
-TOOL_HELP = """You have thirty-three tools. Reply with exactly one JSON object per step:
+TOOL_HELP = """You have thirty-four tools. Reply with exactly one JSON object per step:
 {"thought": "one short sentence", "tool": "<name>", "args": {...}}
 or, when you are done, {"thought": "...", "tool": "final", "args": {"answer": "your reply"}}.
 Tool names and their args:
 - run_shell: {"command": "the shell command"} (runs inside the workspace folder, hidden)
+- fetch_url: {"url": "https://example.com"} (fetches a live page, JS file or API response as TEXT — use this to inspect what a site actually serves: its HTML, its JavaScript bundles, or a public API's JSON. The agent's own browser only returns a page title, and the user's browser tabs need the debugging flag, so fetch_url (or run_shell with curl) is the reliable way to read a live site. To search inside a fetched page or bundle, fetch it and look for the exact string you need.)
 - run_shell_visible: {"command": "the shell command"} (runs in a REAL visible terminal window the user can watch, and returns the same output)
 - vault_login: {"site": "the saved login name"} (logs in with a credential saved in the vault - the ONLY way to log in)
 - read_file: {"path": "relative/path.txt"}

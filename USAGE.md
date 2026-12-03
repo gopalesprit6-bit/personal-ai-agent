@@ -440,3 +440,29 @@ found and fixed these faults:
   format reminder, so a model can no longer claim a task is done when
   no tool ever ran. On a model failure the loop falls through to the
   next agent model instead of failing the task.
+
+**Round 3 (ProcureX test, 4 Dec 2026 — the agent could not inspect a
+live site the way another AI did):**
+
+- **Greedy "blocked" check:** a web-search result titled "Login -
+  Procure" contained the single word "login", which fired the old
+  single-word stop rule and killed the whole task at step 1. The check
+  now needs a real phrase ("login required", "please sign in", "one-time
+  code", "payment required", "human decision", ...) and never applies
+  to research results, which can never mean the task needs the user.
+  A result that really needs the user still stops the task.
+- **New tool `fetch_url`:** the agent had no way to read a live page's
+  raw HTML/JS — its own browser returns only a page title, and the
+  user's browser tabs need the debugging flag. `fetch_url` fetches any
+  http(s) URL as text (page, JS bundle, or public API JSON), so the
+  agent can now do the full chain itself: fetch the homepage, find the
+  JS bundle, read the bundle for API keys/endpoints, and query public
+  APIs. PLAN_PROMPT, RETRY_PLAN_PROMPT and the decide prompt all list
+  it, and the summary prompt now forbids inventing a capability
+  limitation the agent never tried.
+- **Decide steps see the task text:** in the first live retest the
+  agent fetched the homepage but then claimed the base domain "was not
+  provided" when joining the relative JS bundle path — the decide step
+  never saw the task text, so it had no domain to join with. The task
+  text is now the first context line, so every decide step can resolve
+  things the plan only implies.

@@ -175,7 +175,7 @@ then refine — only the refined answer is returned."""
 PLAN_PROMPT = """Break the task below into an ordered plan of at most %d steps.
 Each step is one JSON object with these keys:
   "step": one short sentence saying what to do,
-  "tool": one of run_shell, run_shell_visible, vault_login, read_file,
+  "tool": one of run_shell, fetch_url, run_shell_visible, vault_login, read_file,
           write_file, list_dir, browser_open,
           browser_read, browser_click, browser_type, browser_screenshot,
           web_search, read_github_repo, find_github_link,
@@ -192,6 +192,7 @@ Each step is one JSON object with these keys:
           "decide" step).
 Use EXACTLY these argument names (a wrong name makes the call fail):
   - run_shell: {"command": "the shell command"} (NOT "cmd") - hidden, for background work
+  - fetch_url: {"url": "https://example.com"} - fetches a live page, JS file or API response as TEXT. Use this whenever a step needs to READ what a site actually serves (its HTML, a JavaScript bundle, a public API's JSON) — the agent's own browser only returns a page title, and the user's browser tabs need the debugging flag, so fetch_url (or run_shell with curl) is the reliable way. Never plan a browser-tab step just to read a page's source.
   - run_shell_visible: {"command": "the shell command"} - runs in a REAL visible terminal window the user can watch; use this when the task says "visible", "show me", "on the terminal", or the user wants to watch it run
   - vault_login: {"site": "the saved login name"} - the ONLY way to log in to a website; use it when the task is a login
   - read_file: {"path": "relative/path.txt"}
@@ -256,7 +257,10 @@ that teaches him how it was done: each step again, but this time explain
 WHAT was done, WHY it was needed, and the one concept to remember from it,
 so he can solve the next similar question himself without getting stuck.
 Keep the direct answer at the end brief, actionable and code-heavy:
-commands and code in fenced code blocks, no filler."""
+commands and code in fenced code blocks, no filler. Never claim you lack
+a capability (such as fetching a page or issuing HTTP requests) that you
+did not actually try — report exactly which steps ran and which did not,
+instead of inventing a limitation."""
 
 # Prompts used when a piece/step was half-answered or failed and has to be
 # broken down AGAIN (Gopal's rule). The pieces must get SMALLER and SIMPLER
@@ -287,12 +291,13 @@ RETRY_PLAN_PROMPT = """Break the single step below into 2 to 4 SMALLER, SIMPLER
 steps that together do the same job. Each step must be easy enough to run
 on its own. Each step is one JSON object with these keys:
   "step": one short sentence saying what to do,
-  "tool": one of run_shell, run_shell_visible, vault_login, read_file,
+  "tool": one of run_shell, fetch_url, run_shell_visible, vault_login, read_file,
           write_file, list_dir, browser_open, browser_read, browser_click,
           browser_type, browser_screenshot, or "decide",
   "args": the tool arguments as an object.
 Use EXACTLY these argument names (a wrong name makes the call fail):
   - run_shell: {"command": "the shell command"} (NOT "cmd")
+  - fetch_url: {"url": "https://example.com"} (fetches a live page, JS file or API response as text)
   - run_shell_visible: {"command": "the shell command"}
   - vault_login: {"site": "the saved login name"}
   - read_file: {"path": "relative/path.txt"}
@@ -1167,6 +1172,9 @@ def _decide_tool(step_text: str, context: str) -> dict | None:
         "{\"thought\": \"...\", \"tool\": \"final\", \"args\": {\"answer\": "
         "\"why it cannot be done\"}}. Tool names and args:\n"
         "- run_shell: {\"command\": \"the shell command\"} (workspace folder)\n"
+        "- fetch_url: {\"url\": \"https://example.com\"} (fetches a live page, "
+        "JS file or API response as text — use it to read what a site "
+        "actually serves; the agent's own browser only returns a title)\n"
         "- read_file: {\"path\": \"relative/path.txt\"}\n"
         "- write_file: {\"path\": \"relative/path.txt\", \"content\": \"...\"}\n"
         "- list_dir: {\"path\": \"relative/folder\"}\n"
@@ -1397,9 +1405,19 @@ def _execute_step(item: dict, number, planner: dict, visible: bool,
             "not reachable on port 9222" in lowered:
         return result, result
 
-    if any(word in lowered for word in
-           ("login", "password", "one-time code", "otp", "payment",
-            "sign in", "human decision", "needs you")):
+    if tool_name not in ("research_all", "web_search") and any(
+            phrase in lowered for phrase in
+            ("login required", "requires login", "please sign in",
+             "sign in to continue", "you must log in",
+             "enter your password", "one-time code",
+             "payment required", "human decision", "needs you")):
+        # A step is blocked only when its result says the USER must do
+        # something (sign in, enter a code, pay, decide). A single word
+        # is not enough: a web-search result titled "Login - Procure"
+        # fired the old single-word check and killed a whole task at
+        # step 1 (ProcureX test, 4 Dec 2026), and a research result can
+        # never mean the task needs the user, so research tools skip
+        # this check entirely.
         blocked = (
             "Stopped at step %s: the task looks blocked - %s. "
             "Tell me how to proceed." % (number, result.strip()[:300])
@@ -1450,7 +1468,12 @@ def task(task_text: str, visible: bool = False) -> dict:
 
     plan = _plan(task_text, planner)
     steps = []
-    context_lines = []
+    # The task text itself is the first context line, so a later "decide"
+    # step can resolve things the plan only implies — e.g. joining a
+    # relative script src found in a fetched page with the site's domain
+    # (ProcureX test 4, 4 Dec 2026: the decide step claimed the base
+    # domain "was not provided" because it never saw the task text).
+    context_lines = ["Task: " + task_text]
     blocked_note = None
 
     # Each step runs through the quality gate (_execute_step): a half/failed
