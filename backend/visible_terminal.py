@@ -90,6 +90,7 @@ def build_launch(command: str) -> dict:
         "# does not have on PATH — add the tool directories first.\n"
         "export PATH=\"$PATH:/usr/games:/usr/local/games:/usr/sbin:/sbin\"\n"
         "echo \"========== Visible terminal — command output below ==========\"\n"
+        f"echo '$ {command.replace(chr(39), chr(39) + chr(92) + chr(39) + chr(39))}'\n"
         f"{{ {command}; }} 2>&1 | tee {log}\n"
         f"echo {DONE_MARKER} >> {log}\n"
         "echo\n"
