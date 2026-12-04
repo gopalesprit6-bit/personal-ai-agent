@@ -649,7 +649,11 @@ Fixes (all in this round):
    now requires JWT-shaped `eyJ...` patterns, `https://<id>.supabase.co`,
    and email regexes for secrets; relative `/rest/v1/...` paths are
    extracted and joined with the base URL; never curl from an empty file
-   (`[ -s tmp/endpoints.txt ]` check first).
+   (`[ -s tmp/endpoints.txt ]` check first). Round 11 (4 Dec 2026 —
+   the 15:10 retest wrote values to files and never read them back):
+   download pages with curl straight into `tmp/` (never fetch +
+   write_file — the write is refused as a placeholder), and always
+   read_file a grep-results file back in a later step.
 3. NO task deadline — removed 4 Dec 2026 on the user's instruction
    ("task tab tak chalega jab tak answer na mile"): the task keeps
    running and trying new tools until it finds the answer. The step /
@@ -673,7 +677,11 @@ Fixes (all in this round):
    answer was a raw step dump because the summary `_call` failed): on
    failure `task()` retries once starting from a local model
    (qwen2.5-coder:7b first) before falling back to the dump, so the
-   user gets a verdict instead of raw steps.
+   user gets a verdict instead of raw steps. Round 11 (4 Dec 2026 —
+   the 15:10 retest's local model REFUSED to summarise the audit):
+   a refusal reply (`_looks_like_refusal`) is treated as a failure,
+   so a refusal is never served as the summary — the dump is used
+   instead when both attempts refuse.
 9. Graceful shutdown — `app.py` chains a SIGTERM handler to uvicorn's
    own (graceful shutdown starts at once) plus a watchdog thread that
    force-exits after `_SIGTERM_GRACE_SECS = 20`; `uvicorn.run` also

@@ -292,7 +292,14 @@ API endpoints in a bundle are usually RELATIVE paths like
 and join them with the base URL found in the bundle; an absolute
 `https://.../api/...` pattern alone finds nothing when the bundle only
 holds relative paths. Never curl a URL from an empty file: check the
-file is non-empty first (`[ -s tmp/endpoints.txt ] || echo "no endpoints found"`)."""
+file is non-empty first (`[ -s tmp/endpoints.txt ] || echo "no endpoints found"`).
+Download a page straight into a file with curl (`curl -s <url> -o
+tmp/homepage.html`) — do not fetch it with one tool and then write_file
+the result: the write will be refused as a placeholder and the file
+will never exist.
+After writing grep results to a file, always read that file back with
+read_file in a later step — a value that stays in a file was never
+found, and the summary cannot report it."""
 PLAN_PROMPT = PLAN_PROMPT + "\n\n" + _PLAN_OUTPUT_RULES
 
 # Doctrine pointer: ReAct loop + tool matrix (full text lives in
@@ -536,6 +543,17 @@ _REFUSAL_PHRASES = (
     "sorry", "unfortunately", "i regret", "i cannot answer",
     "i'm not able to", "not able to answer",
 )
+
+
+def _looks_like_refusal(text: str) -> bool:
+    """True when a reply is a refusal, not an answer. A short refusal
+    ("I'm sorry, but I can't assist with that.") must never be served
+    as the task summary — the raw step dump is more useful than a
+    refusal. The length guard keeps a long answer that merely mentions
+    "sorry" somewhere from being mistaken for one."""
+    lowered = text.strip().lower()
+    return (len(lowered) < 300
+            and any(phrase in lowered for phrase in _REFUSAL_PHRASES))
 # Markers the tools/orchestrator itself put in a failed result. "No such
 # file" and "Not a folder" are deliberately NOT here: they are real,
 # informative results (the file genuinely does not exist), not failures.
@@ -1687,8 +1705,16 @@ def task(task_text: str, visible: bool = False) -> dict:
             {"role": "user",
              "content": SUMMARISE_PROMPT + "\n\nTask: " + task_text
                         + "\n\n" + summary_source}])
+
+    def _summary_or_raise(model_entry):
+        text, used = _call(model_entry, summary_messages, "chat")
+        if _looks_like_refusal(text):
+            raise ModelUnavailable(
+                f"Model '{used}' refused to summarise.")
+        return text, used
+
     try:
-        final, used_id = _call(planner, summary_messages, "chat")
+        final, used_id = _summary_or_raise(planner)
     except ModelUnavailable:
         # The summary is the answer the user reads: a raw step dump is
         # not a verdict. The hosted chain can fail together (rate limit,
@@ -1702,7 +1728,7 @@ def task(task_text: str, visible: bool = False) -> dict:
         try:
             if local is None:
                 raise ModelUnavailable("no local model available")
-            final, used_id = _call(local, summary_messages, "chat")
+            final, used_id = _summary_or_raise(local)
         except ModelUnavailable:
             final, used_id = (
                 "## " + task_text + "\n" + summary_source, planner["id"])
