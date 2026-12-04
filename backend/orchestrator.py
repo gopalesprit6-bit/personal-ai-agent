@@ -299,7 +299,10 @@ the result: the write will be refused as a placeholder and the file
 will never exist.
 After writing grep results to a file, always read that file back with
 read_file in a later step — a value that stays in a file was never
-found, and the summary cannot report it."""
+found, and the summary cannot report it.
+The shell is /bin/sh (dash), not bash: use POSIX `[ ... ]` tests, never
+`[[ ... ]]` — `[[` is not found and the whole step fails (for example
+write `[ -n "$JS_URL" ]`, not `[[ -n "$JS_URL" ]]`)."""
 PLAN_PROMPT = PLAN_PROMPT + "\n\n" + _PLAN_OUTPUT_RULES
 
 # Doctrine pointer: ReAct loop + tool matrix (full text lives in
@@ -307,7 +310,10 @@ PLAN_PROMPT = PLAN_PROMPT + "\n\n" + _PLAN_OUTPUT_RULES
 PLAN_PROMPT = PLAN_PROMPT + "\n\n" + DOCTRINE_PLAN_LINE
 
 SUMMARISE_PROMPT = """Write a systematic summary of this finished task.
-Use clear headings: what was asked, what was done (step by step with the
+Open with a Verdict section that directly answers the task's question
+first — FOUND, NOT FOUND, or PARTIAL — with the evidence (the extracted
+value, or the file + pattern + zero matches). Only then use clear
+headings: what was asked, what was done (step by step with the
 result of each step), and what is still left or needs the user. Keep every
 fact from the step results and do not invent new ones. End with the direct
 answer to the task itself, in the language and format the task asked for
@@ -383,7 +389,13 @@ _RETRY_GREP_RULE = """
 Keep tool output small: a grep over a big file or bundle must pipe through
 `head -c 8000` or `head -50` — never return a whole file to the chat.
 Prefer `grep -o 'pattern'` for the exact secret/pattern and `grep -c
-'pattern'` to count matches first, then read only the matching lines."""
+'pattern'` to count matches first, then read only the matching lines.
+When hunting for a secret, grep for the VALUE's shape: `grep -oE
+'eyJ[A-Za-z0-9_-]{20,}\\.[A-Za-z0-9_-]{20,}\\.[A-Za-z0-9_-]{20,}'` for
+JWTs, `grep -oE 'https://[a-z0-9]+\\.supabase\\.co'` for a Supabase URL,
+email regex for emails — never `grep -o 'key'` (it only echoes the word).
+The shell is /bin/sh (dash), not bash: use POSIX `[ ... ]` tests, never
+`[[ ... ]]` — `[[` is not found and the whole step fails."""
 RETRY_PLAN_PROMPT = RETRY_PLAN_PROMPT + "\n\n" + _RETRY_GREP_RULE
 
 
@@ -1731,7 +1743,10 @@ def task(task_text: str, visible: bool = False) -> dict:
             final, used_id = _summary_or_raise(local)
         except ModelUnavailable:
             final, used_id = (
-                "## " + task_text + "\n" + summary_source, planner["id"])
+                "## " + task_text + "\n"
+                "Verdict: not determined — no model was available to "
+                "write the summary. The raw steps below are evidence "
+                "only, not the answer.\n" + summary_source, planner["id"])
 
     if blocked_note:
         final += "\n\n" + blocked_note

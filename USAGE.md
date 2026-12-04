@@ -653,7 +653,11 @@ Fixes (all in this round):
    the 15:10 retest wrote values to files and never read them back):
    download pages with curl straight into `tmp/` (never fetch +
    write_file — the write is refused as a placeholder), and always
-   read_file a grep-results file back in a later step.
+   read_file a grep-results file back in a later step. Round 12
+   (4 Dec 2026): the shell is /bin/sh (dash), not bash — POSIX
+   `[ ... ]` tests only, never `[[ ... ]]` (the 15:28 retest's bundle
+   download failed on `[[`); the retry-plan prompt carries the same
+   JWT/Supabase/email value rules.
 3. NO task deadline — removed 4 Dec 2026 on the user's instruction
    ("task tab tak chalega jab tak answer na mile"): the task keeps
    running and trying new tools until it finds the answer. The step /
@@ -681,7 +685,10 @@ Fixes (all in this round):
    the 15:10 retest's local model REFUSED to summarise the audit):
    a refusal reply (`_looks_like_refusal`) is treated as a failure,
    so a refusal is never served as the summary — the dump is used
-   instead when both attempts refuse.
+   instead when both attempts refuse. Round 12 (4 Dec 2026):
+   SUMMARISE_PROMPT now opens with a Verdict section (FOUND / NOT FOUND /
+   PARTIAL with evidence) before the step-by-step, and the fallback dump
+   is labelled "Verdict: not determined" so it is never read as the answer.
 9. Graceful shutdown — `app.py` chains a SIGTERM handler to uvicorn's
    own (graceful shutdown starts at once) plus a watchdog thread that
    force-exits after `_SIGTERM_GRACE_SECS = 20`; `uvicorn.run` also
