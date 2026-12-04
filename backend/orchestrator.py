@@ -442,23 +442,39 @@ def _context_result(result: str) -> str:
     return result
 
 
+def _is_dead_balance(error: Exception) -> bool:
+    """True when a model failed only because its account has no balance
+    (HTTP 402: DeepSeek $0, Venice 0 credits). Such a model is not a real
+    candidate — it fails in ~1 s on every call and must not eat the
+    fallback budget that a working model needs."""
+    return "HTTP 402" in str(error)
+
+
 def _call(entry: dict, messages: list[dict], capability: str) -> tuple[str, str]:
     """Call one model, falling back to the next-best model on failure.
 
-    At most MAX_CALL_CANDIDATES models are tried in total (the first
-    entry plus fallbacks): the old code tried every candidate, so one
-    logical call could burn dozens of 120 s model calls (4 Dec 2026).
+    At most MAX_CALL_CANDIDATES reachable-but-failing models are tried
+    in total (the first entry plus fallbacks): the old code tried every
+    candidate, so one logical call could burn dozens of 120 s model
+    calls (4 Dec 2026). A 402 (no balance) does NOT count toward the
+    cap: DeepSeek and Venice are dead on this account, and counting
+    them would stop the chain before a working model is ever tried
+    (ProcureX retest, 4 Dec 2026: flash + v4-pro both 402, Groq 400,
+    and the cap stopped the run before any local model).
     Returns (reply text, model id actually used). Raises ModelUnavailable
     only when every tried candidate failed.
     """
     errors = []
     tried = [entry["id"]]
+    counted = 0  # reachable models that failed; 402s do not count
     try:
         return chat(entry, messages), entry["id"]
     except ModelUnavailable as error:
         errors.append(f"{entry['id']}: {error}")
+        if not _is_dead_balance(error):
+            counted += 1
     for fallback in _candidates(capability, prefer_hosted=True):
-        if len(tried) >= MAX_CALL_CANDIDATES:
+        if counted >= MAX_CALL_CANDIDATES:
             break
         if fallback["id"] in tried:
             continue
@@ -467,6 +483,8 @@ def _call(entry: dict, messages: list[dict], capability: str) -> tuple[str, str]
             return chat(fallback, messages), fallback["id"]
         except ModelUnavailable as error:
             errors.append(f"{fallback['id']}: {error}")
+            if not _is_dead_balance(error):
+                counted += 1
     raise ModelUnavailable("All models failed for this piece: " + "; ".join(errors))
 
 

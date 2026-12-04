@@ -88,20 +88,39 @@ def _hosted_chat(entry: dict, messages: list[dict], timeout: float = 120) -> str
         )
     base_url = entry.get("base_url", "https://api.openai.com/v1").rstrip("/")
     headers = {"Authorization": f"Bearer {api_key}"}
-    payload = {"model": entry["id"], "messages": messages}
-    try:
+
+    def _post(msgs):
         # trust_env=False: proxy env vars must not break model calls.
-        response = httpx.post(
-            f"{base_url}/chat/completions",
-            json=payload,
-            headers=headers,
-            timeout=timeout,
-            trust_env=False,
-        )
-    except httpx.ConnectError:
-        raise ModelUnavailable(f"Could not reach {base_url}. Check the network.")
-    except httpx.HTTPError as error:
-        raise ModelUnavailable(f"Could not reach {base_url}: {error}")
+        try:
+            return httpx.post(
+                f"{base_url}/chat/completions",
+                json={"model": entry["id"], "messages": msgs},
+                headers=headers,
+                timeout=timeout,
+                trust_env=False,
+            )
+        except httpx.ConnectError:
+            raise ModelUnavailable(
+                f"Could not reach {base_url}. Check the network.")
+        except httpx.HTTPError as error:
+            raise ModelUnavailable(f"Could not reach {base_url}: {error}")
+
+    response = _post(messages)
+    if (response.status_code == 400 and messages
+            and "tool choice" in response.text.lower()):
+        # Groq rejects a native tool call when no tools were declared
+        # (gpt-oss emits one for tool-JSON prompts, e.g. the planner /
+        # decide prompts that ask for {"tool": ..., "args": ...}). Ask
+        # once more, as plain text — the retry is the same prompt, only
+        # the instruction changes, so a model that obeys it answers in
+        # text and the 400 goes away.
+        retry_messages = [dict(m) for m in messages]
+        retry_messages[-1] = dict(retry_messages[-1])
+        retry_messages[-1]["content"] = (
+            str(retry_messages[-1].get("content", ""))
+            + "\n\nReply as plain text only. Do not emit a function call "
+              "or tool call.")
+        response = _post(retry_messages)
     if response.status_code == 401:
         raise ModelUnavailable(f"API key rejected for {entry['id']}. Check .env.")
     if response.status_code != 200:
