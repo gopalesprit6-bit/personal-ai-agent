@@ -90,6 +90,21 @@ LONG_OP_MARKERS = (
 LONG_OP_TIMEOUT = 600  # 10 minutes: the longest a download/install may take
 LONG_OP_POLL = 5       # seconds between log checks
 
+# A shell command's output is capped before it reaches a model prompt:
+# a 2.6 MB bundle grep once went straight into a 32k-token context
+# window and drowned the findings (4 Dec 2026). The note tells the model
+# how much was cut, so it can rerun with head/grep -o to see the rest.
+RUN_SHELL_OUTPUT_CHARS = 8000
+
+
+def _cap_output(output: str) -> str:
+    """Cap tool output; say how much was cut so the model can ask for more."""
+    if len(output) <= RUN_SHELL_OUTPUT_CHARS:
+        return output
+    return (output[:RUN_SHELL_OUTPUT_CHARS]
+            + "\n…[truncated, %d more bytes — rerun with head/grep -o to see the rest]"
+            % (len(output) - RUN_SHELL_OUTPUT_CHARS))
+
 
 def _run_long(command: str) -> str:
     """Run a long install/download detached, poll its log until it ends.
@@ -124,7 +139,7 @@ def _run_long(command: str) -> str:
         except FileNotFoundError:
             continue
         if "__LONG_DONE__:" in text:
-            output = text.replace("__LONG_DONE__:", "").strip()
+            output = _cap_output(text.replace("__LONG_DONE__:", "").strip())
             _log("run_shell LONG DONE", f"{command} -> {waited}s")
             return output or "(long command finished, no output)"
     _log("run_shell LONG TIMEOUT", f"{command} -> {waited}s")
@@ -188,7 +203,7 @@ def run_shell(command: str, timeout: int = 30) -> str:
             command, shell=True, cwd=WORKSPACE, capture_output=True,
             text=True, timeout=timeout, env=_shell_env(),
         )
-        output = (result.stdout + result.stderr).strip()
+        output = _cap_output((result.stdout + result.stderr).strip())
         _log("run_shell", f"{command} -> exit {result.returncode}")
         return output or f"(command finished, exit code {result.returncode})"
     except subprocess.TimeoutExpired:

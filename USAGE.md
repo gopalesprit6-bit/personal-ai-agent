@@ -620,3 +620,62 @@ structure, so the agent picks its own format unless he pastes the rest.
 `DOCTRINE_SHORT` is the full v2.0 text; the plan/summary pointers are
 verbatim lines from it. Test: `~/workspace/test-v2-prompt.py`
 (ALL_V2_EXACT_PROMPT_TESTS_PASS). The old v3.0-era test file was removed.
+
+## 23. Hang fixes (4 Dec 2026) — the 21.5-minute Orchestrate run
+
+Diagnosis (read-only, same day): the 02:41 ProcureX retest took 21.5 min
+server-side, past the client's 900 s timeout. Root causes: (a) CONTEXT
+EXPLOSION — `_execute_step` appended the FULL step result to
+`context_lines` and `task()` built the summary from the full join, so a
+2.6 MB JS bundle went into a 32,768-token qwen window; (b) no overall
+task deadline; (c) `_call()` fell back through ALL candidates x 120 s;
+(d) replan explosion (up to ~250 executions); (e) `run_shell` returned
+full output; (f) `run_shell_visible` waited the full 120 s with fixed
+script/log paths; (g) planner wrote temp files to /tmp, which
+`read_file`/`_safe_path` refuses; (h) the bundle-URL grep looked for
+absolute https URLs while the page used a relative src.
+
+Fixes (all in this round):
+1. Context cap — `orchestrator.py` `_context_result()` truncates each
+   step result to 2000 chars (+ "…[truncated]") before it enters
+   `context_lines`; `tools.py` `_cap_output()` caps `run_shell` output
+   to 8000 chars with a "truncated, N more bytes" note (long-op path
+   too). The stored `steps` list already cut results to 2000 chars.
+2. Grep bounds — `PLAN_PROMPT` and `RETRY_PLAN_PROMPT` now require
+   `head -c 8000` / `head -50` on greps over big files and prefer
+   `grep -o` + `grep -c` first.
+3. NO task deadline — removed 4 Dec 2026 on the user's instruction
+   ("task tab tak chalega jab tak answer na mile"): the task keeps
+   running and trying new tools until it finds the answer. The step /
+   depth / call caps above are what bound it, not the clock. A hard
+   task can therefore run long; the context cap is what keeps it fast.
+4. `_call()` fallback capped at `MAX_CALL_CANDIDATES = 3` models total.
+5. `run_shell_visible` fail-fast — returns after `FIRST_LOG_SECS = 10`
+   with a clear error when the terminal writes no log; runner script
+   and log paths are per-run (unique `time.time_ns()` suffix) so
+   concurrent runs cannot clobber each other.
+6. /tmp contradiction — `PLAN_PROMPT` now says temp files go inside
+   the workspace (`tmp/bundle.js` — the shell starts in the workspace),
+   never /tmp.
+7. Bundle-URL extraction — `PLAN_PROMPT` now says extract `src="..."`
+   (relative OR absolute), join a relative path with the base URL, and
+   check the variable is non-empty before curling.
+8. Summary input — `task()` builds it from the truncated per-step
+   results + the task text, capped at `SUMMARY_SOURCE_CHARS = 12000`,
+   not from the full joined `context_lines`.
+9. Graceful shutdown — `app.py` chains a SIGTERM handler to uvicorn's
+   own (graceful shutdown starts at once) plus a watchdog thread that
+   force-exits after `_SIGTERM_GRACE_SECS = 20`; `uvicorn.run` also
+   gets `timeout_graceful_shutdown=20`. Kali unit change for the
+   deploy phase (NOT applied here — it lives on Kali):
+   `wsl -d kali-linux -u root sh -c 'mkdir -p /etc/systemd/system/personal-ai-agent.service.d && printf "[Service]\nTimeoutStopSec=30\n" > /etc/systemd/system/personal-ai-agent.service.d/timeout.conf && systemctl daemon-reload && systemctl restart personal-ai-agent'`
+   (30 s unit timeout comfortably covers the app's 20 s watchdog.)
+
+DEFERRED (deliberately not in this round): progress feedback / SSE
+streaming / task-id + poll endpoint. It needs frontend + new-endpoint
+changes; the context cap fixes the underlying slowness, so it
+is a separate round, not part of this fix.
+
+Test: `~/workspace/test-hang-fixes.py` (ALL_HANG_FIX_TESTS_PASS).
+`backend/security_doctrine.py` was NOT touched in this round — it is
+still exactly the user's v2.0 text (asserted by that test).

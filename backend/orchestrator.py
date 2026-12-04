@@ -73,6 +73,7 @@ automatically through the normal capability router.
 import json
 import platform
 import re
+import time
 
 import memory as agent_memory
 from providers import ModelUnavailable, chat
@@ -136,6 +137,13 @@ RESEARCH_NOTE = (
 MAX_PIECES = 6
 MAX_PLAN_STEPS = 12
 MAX_DECIDE_TRIES = 2
+
+# Hang fixes (4 Dec 2026): a 2.6 MB JS bundle went into a 32,768-token
+# summary prompt and an Orchestrate task ran 21.5 minutes. These bounds
+# stop that happening again.
+MAX_CALL_CANDIDATES = 3  # at most 3 models tried per logical _call()
+CONTEXT_RESULT_CHARS = 2000  # per-step result kept in context_lines
+SUMMARY_SOURCE_CHARS = 12000  # cap on the joined summary input
 
 # How many extra breakdown levels a half-answered piece (or a failed task
 # step) may be split into again. Depth 0 is the original piece/step, so the
@@ -251,6 +259,29 @@ refused because it would destroy a larger file), do NOT plan a workaround
 for the same outcome (no deleting the file first, no redirecting shell
 output into it, no recreating it empty) — report the refusal and move on.""" % MAX_PLAN_STEPS
 
+# Output-size, temp-file and URL rules (hang fixes, 4 Dec 2026): a grep
+# over the 2.6 MB ProcureX bundle returned the whole file into the
+# summary prompt, temp files went to /tmp where read_file cannot read
+# them, and the bundle-URL grep looked for absolute https URLs while
+# the page used a relative src — so curl got an empty URL and failed.
+_PLAN_OUTPUT_RULES = """
+Keep tool output small: a grep over a big file or bundle must pipe through
+`head -c 8000` or `head -50` — never return a whole file to the chat.
+Prefer `grep -o 'pattern'` for the exact secret/pattern and `grep -c
+'pattern'` to count matches first, then read only the matching lines.
+Write temporary files inside the workspace (for example `tmp/bundle.js` —
+the shell starts in the workspace folder), never in /tmp: read_file can
+only read files inside the workspace, so a file written to /tmp can never
+be read back.
+When a step needs a file or script URL from a fetched page, extract the
+`src="..."` value (it may be a RELATIVE path like
+`/assets/index-AbC.js`, not only an absolute https URL) and join a
+relative path with the site's base URL. Before curling a URL held in a
+variable, check it is non-empty first (for example
+`[ -n "$JS_URL" ] || echo "no bundle URL found"`); never curl an empty
+variable."""
+PLAN_PROMPT = PLAN_PROMPT + "\n\n" + _PLAN_OUTPUT_RULES
+
 # Doctrine pointer: ReAct loop + tool matrix (full text lives in
 # security_doctrine.py; the plan prompt carries only this pointer).
 PLAN_PROMPT = PLAN_PROMPT + "\n\n" + DOCTRINE_PLAN_LINE
@@ -326,6 +357,15 @@ Reply with ONLY a JSON array of such objects, nothing else.
 Use simple grep patterns only — no lookbehind (?<=...) or lookahead (?=...) regex: prefer grep -o 'pattern' or grep -c 'pattern', and check the match count before moving on — a grep with zero matches means the pattern was wrong, not that the thing is absent. Never repeat a failing grep command unchanged.
 Never plan a step that asks for, stores, or types a password."""
 
+# Same output-size rule for retry plans: a replan step greps just as
+# much as a top-level one, and the same 2.6 MB blow-up applies.
+_RETRY_GREP_RULE = """
+Keep tool output small: a grep over a big file or bundle must pipe through
+`head -c 8000` or `head -50` — never return a whole file to the chat.
+Prefer `grep -o 'pattern'` for the exact secret/pattern and `grep -c
+'pattern'` to count matches first, then read only the matching lines."""
+RETRY_PLAN_PROMPT = RETRY_PLAN_PROMPT + "\n\n" + _RETRY_GREP_RULE
+
 
 def _memory_messages() -> list[dict]:
     """A system message with the remembered facts, or [] when nothing is
@@ -391,11 +431,25 @@ def _pick(capability: str, prefer_hosted: bool = True) -> dict | None:
     return ordered[0] if ordered else None
 
 
+def _context_result(result: str) -> str:
+    """One step's result as kept in context_lines: capped so a megabyte
+    of tool output can never reach a later model call's prompt (4 Dec
+    2026: a 2.6 MB bundle grep went straight into a 32,768-token
+    summary prompt). The stored `steps` list already cuts results to
+    2000 chars; context gets the same cap, with a note when cut."""
+    if len(result) > CONTEXT_RESULT_CHARS:
+        return result[:CONTEXT_RESULT_CHARS] + " …[truncated]"
+    return result
+
+
 def _call(entry: dict, messages: list[dict], capability: str) -> tuple[str, str]:
     """Call one model, falling back to the next-best model on failure.
 
+    At most MAX_CALL_CANDIDATES models are tried in total (the first
+    entry plus fallbacks): the old code tried every candidate, so one
+    logical call could burn dozens of 120 s model calls (4 Dec 2026).
     Returns (reply text, model id actually used). Raises ModelUnavailable
-    only when every candidate for the capability failed.
+    only when every tried candidate failed.
     """
     errors = []
     tried = [entry["id"]]
@@ -404,6 +458,8 @@ def _call(entry: dict, messages: list[dict], capability: str) -> tuple[str, str]
     except ModelUnavailable as error:
         errors.append(f"{entry['id']}: {error}")
     for fallback in _candidates(capability, prefer_hosted=True):
+        if len(tried) >= MAX_CALL_CANDIDATES:
+            break
         if fallback["id"] in tried:
             continue
         tried.append(fallback["id"])
@@ -1421,7 +1477,8 @@ def _execute_step(item: dict, number, planner: dict, visible: bool,
             thought = decided.get("thought", "")
             steps.append({"step": number, "thought": thought, "tool": tool_name,
                           "args": args, "result": result[:2000]})
-            context_lines.append(f"Step {number}: {step_text} -> {result}")
+            context_lines.append(
+                f"Step {number}: {step_text} -> {_context_result(result)}")
             return result, result
         else:
             thought = decided.get("thought", "")
@@ -1432,7 +1489,8 @@ def _execute_step(item: dict, number, planner: dict, visible: bool,
 
     steps.append({"step": number, "thought": thought, "tool": tool_name,
                   "args": args, "result": result[:2000]})
-    context_lines.append(f"Step {number}: {step_text} -> {result}")
+    context_lines.append(
+        f"Step {number}: {step_text} -> {_context_result(result)}")
 
     # Post-write verification: a report must match the facts gathered
     # from real sources. A weak model can write a confident but wrong
@@ -1535,6 +1593,9 @@ def task(task_text: str, visible: bool = False) -> dict:
     visible=True runs every shell step in a real terminal window the user
     can watch (run_shell_visible) instead of the hidden run_shell.
     """
+    # (No wall-clock deadline by the user's instruction, 4 Dec 2026: the
+    # task keeps running and trying new tools until it finds the answer.
+    # The step/depth/call caps above are what bound it, not the clock.)
     planner = _pick("chat", prefer_hosted=True) or _pick("chat")
     if planner is None:
         return {
@@ -1577,7 +1638,18 @@ def task(task_text: str, visible: bool = False) -> dict:
             if same_call and failed:
                 context_lines.append(f"Step {number}: same failing call, moving on.")
 
-    summary_source = "\n".join(context_lines) or "(no steps ran)"
+    # Summary input: the truncated per-step results plus the task text,
+    # NOT the full joined context_lines (hang fix, 4 Dec 2026: the joined
+    # context carried megabytes into the summary prompt and the summary
+    # came out a generic ramble). Steps already cut each result to 2000
+    # chars; the joined source is capped as well.
+    summary_source = (
+        "\n".join(
+            "Step %s: %s -> %s" % (s["step"], s["tool"], s["result"])
+            for s in steps) or "(no steps ran)")
+    if len(summary_source) > SUMMARY_SOURCE_CHARS:
+        summary_source = (summary_source[:SUMMARY_SOURCE_CHARS]
+                          + "\n…[summary input truncated]")
     try:
         final, used_id = _call(
             planner,

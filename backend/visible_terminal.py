@@ -35,7 +35,6 @@ from pathlib import Path
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 WORKSPACE = PROJECT_DIR / "workspace"
-LOG_PATH = PROJECT_DIR / "logs" / "visible-terminal.log"
 
 DONE_MARKER = "__VISIBLE_DONE__"
 
@@ -44,15 +43,26 @@ DONE_MARKER = "__VISIBLE_DONE__"
 DEFAULT_TIMEOUT = 120
 POLL_SECONDS = 0.5
 
+# Fail-fast window: how long to wait for the terminal to write its FIRST
+# log output. On a working display the runner script writes its header
+# within a second or two; if nothing appears in 10 s the display is
+# unusable and the run ends there instead of burning the full 120 s
+# wait (4 Dec 2026: two visible steps each burned the full wait).
+FIRST_LOG_SECS = 10
+
 
 def _script_and_log() -> tuple[Path, Path]:
-    """Fixed runner-script and log paths, overwritten on every visible run."""
+    """Per-run runner-script and log paths (unique suffix), so two
+    concurrent visible runs can never clobber each other's script/log
+    (the old fixed paths were overwritten by every visible run)."""
+    suffix = "%d" % time.time_ns()
     system = platform.system()
     if system == "Windows":
-        script = WORKSPACE / ".visible-run.ps1"
+        script = WORKSPACE / f".visible-run-{suffix}.ps1"
     else:
-        script = WORKSPACE / ".visible-run.sh"
-    return script, LOG_PATH
+        script = WORKSPACE / f".visible-run-{suffix}.sh"
+    log = PROJECT_DIR / "logs" / f"visible-terminal-{suffix}.log"
+    return script, log
 
 
 def build_launch(command: str) -> dict:
@@ -198,6 +208,22 @@ def run_shell_visible(command: str, timeout: int = DEFAULT_TIMEOUT) -> str:
             )
         except Exception as error:  # noqa: BLE001 - report plainly
             return f"Could not open a visible terminal: {error}"
+
+    # Fail fast: if the terminal never writes its log, the display is
+    # unusable — say so after FIRST_LOG_SECS instead of burning the
+    # full timeout (4 Dec 2026: two visible steps each burned the full
+    # 120 s wait). The runner script always echoes a header first, so
+    # a working terminal produces a non-empty log within a second or two.
+    first_deadline = time.time() + FIRST_LOG_SECS
+    while time.time() < first_deadline:
+        if log.exists() and log.stat().st_size > 0:
+            break
+        time.sleep(POLL_SECONDS)
+    else:
+        return ("The visible terminal produced no output within "
+                f"{FIRST_LOG_SECS} seconds — the terminal window may not "
+                "have opened (check the display / terminal emulator), so "
+                "no output was captured.")
 
     # Wait for the done marker in the log file (the window stays open
     # afterwards - only this wait is bounded).

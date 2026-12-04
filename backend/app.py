@@ -399,7 +399,55 @@ if __name__ == "__main__":
     import uvicorn
 
     port = int(os.environ.get("PORT", "8000"))
-    uvicorn.run(app, host="0.0.0.0", port=port)
+    # timeout_graceful_shutdown: in-flight connections are force-closed
+    # after 20 s instead of hanging the shutdown (see the SIGTERM
+    # handler below).
+    uvicorn.run(app, host="0.0.0.0", port=port, timeout_graceful_shutdown=20)
+
+
+# SIGTERM handling (hang fix, 4 Dec 2026): a deploy restart sends SIGTERM;
+# uvicorn's graceful shutdown waits for in-flight requests, and a 21-minute
+# Orchestrate task kept the connection open past systemd's 90 s
+# TimeoutStopSec, so systemd SIGKILLed the process mid-request. Chain to
+# uvicorn's own handler (graceful shutdown starts at once) and add a
+# hard backstop: a watchdog thread force-exits after the grace period,
+# so the process can never hang a restart again. (The Kali unit also
+# gets TimeoutStopSec=30 — see USAGE.md section 23.)
+_SIGTERM_GRACE_SECS = 20
+
+
+def _force_exit_after_grace() -> None:
+    import time
+
+    time.sleep(_SIGTERM_GRACE_SECS)
+    print("[shutdown] grace period over - force-exiting", flush=True)
+    os._exit(0)
+
+
+@app.on_event("startup")
+def _install_sigterm_handler() -> None:
+    import signal
+    import threading
+
+    try:
+        previous = signal.getsignal(signal.SIGTERM)
+    except ValueError:
+        return  # not on the main thread (tests) - nothing to install
+
+    def _on_sigterm(signum, frame):  # noqa: ARG001
+        print("[shutdown] SIGTERM received - stopping", flush=True)
+        if callable(previous):
+            try:
+                previous(signum, frame)  # uvicorn: begin graceful shutdown
+            except Exception:  # noqa: BLE001 - the watchdog still fires
+                pass
+        threading.Thread(target=_force_exit_after_grace, daemon=True,
+                         name="sigterm-watchdog").start()
+
+    try:
+        signal.signal(signal.SIGTERM, _on_sigterm)
+    except ValueError:
+        pass  # not on the main thread - nothing to install
 
 
 # Background watchers: API health every 6 hours, free-model discovery
