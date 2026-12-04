@@ -644,6 +644,12 @@ Fixes (all in this round):
 2. Grep bounds — `PLAN_PROMPT` and `RETRY_PLAN_PROMPT` now require
    `head -c 8000` / `head -50` on greps over big files and prefer
    `grep -o` + `grep -c` first.
+2b. Grep for VALUES, not words (round 10, 4 Dec 2026 — the 14:54
+   ProcureX retest grepped `key` and only echoed the word): `PLAN_PROMPT`
+   now requires JWT-shaped `eyJ...` patterns, `https://<id>.supabase.co`,
+   and email regexes for secrets; relative `/rest/v1/...` paths are
+   extracted and joined with the base URL; never curl from an empty file
+   (`[ -s tmp/endpoints.txt ]` check first).
 3. NO task deadline — removed 4 Dec 2026 on the user's instruction
    ("task tab tak chalega jab tak answer na mile"): the task keeps
    running and trying new tools until it finds the answer. The step /
@@ -663,6 +669,11 @@ Fixes (all in this round):
 8. Summary input — `task()` builds it from the truncated per-step
    results + the task text, capped at `SUMMARY_SOURCE_CHARS = 12000`,
    not from the full joined `context_lines`.
+8b. Summary local retry (round 10, 4 Dec 2026 — the 14:54 retest's
+   answer was a raw step dump because the summary `_call` failed): on
+   failure `task()` retries once starting from a local model
+   (qwen2.5-coder:7b first) before falling back to the dump, so the
+   user gets a verdict instead of raw steps.
 9. Graceful shutdown — `app.py` chains a SIGTERM handler to uvicorn's
    own (graceful shutdown starts at once) plus a watchdog thread that
    force-exits after `_SIGTERM_GRACE_SECS = 20`; `uvicorn.run` also

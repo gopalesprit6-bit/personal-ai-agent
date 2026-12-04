@@ -279,7 +279,20 @@ When a step needs a file or script URL from a fetched page, extract the
 relative path with the site's base URL. Before curling a URL held in a
 variable, check it is non-empty first (for example
 `[ -n "$JS_URL" ] || echo "no bundle URL found"`); never curl an empty
-variable."""
+variable.
+When hunting for a secret, grep for the VALUE's shape, never for the
+bare word: `grep -oE 'eyJ[A-Za-z0-9_-]{20,}\\.[A-Za-z0-9_-]{20,}\\.[A-Za-z0-9_-]{20,}'`
+for JWTs, `grep -oE 'https://[a-z0-9]+\\.supabase\\.co'` for a Supabase
+project URL, `grep -oE '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}'`
+for emails. `grep -o 'key'` only echoes the word "key" and finds
+nothing — never do that. Count matches with `grep -c` first, then print
+the matching VALUES with `head -20`.
+API endpoints in a bundle are usually RELATIVE paths like
+`/rest/v1/profiles` — extract those too (`grep -oE '/rest/v1/[a-z_]+'`)
+and join them with the base URL found in the bundle; an absolute
+`https://.../api/...` pattern alone finds nothing when the bundle only
+holds relative paths. Never curl a URL from an empty file: check the
+file is non-empty first (`[ -s tmp/endpoints.txt ] || echo "no endpoints found"`)."""
 PLAN_PROMPT = PLAN_PROMPT + "\n\n" + _PLAN_OUTPUT_RULES
 
 # Doctrine pointer: ReAct loop + tool matrix (full text lives in
@@ -1668,19 +1681,31 @@ def task(task_text: str, visible: bool = False) -> dict:
     if len(summary_source) > SUMMARY_SOURCE_CHARS:
         summary_source = (summary_source[:SUMMARY_SOURCE_CHARS]
                           + "\n…[summary input truncated]")
+    summary_messages = (
+        _memory_messages() + [
+            {"role": "system", "content": PLAIN_TEXT_ONLY},
+            {"role": "user",
+             "content": SUMMARISE_PROMPT + "\n\nTask: " + task_text
+                        + "\n\n" + summary_source}])
     try:
-        final, used_id = _call(
-            planner,
-            _memory_messages() + [
-                {"role": "system", "content": PLAIN_TEXT_ONLY},
-                {"role": "user",
-                 "content": SUMMARISE_PROMPT + "\n\nTask: " + task_text
-                            + "\n\n" + summary_source}],
-            "chat",
-        )
+        final, used_id = _call(planner, summary_messages, "chat")
     except ModelUnavailable:
-        final, used_id = (
-            "## " + task_text + "\n" + summary_source, planner["id"])
+        # The summary is the answer the user reads: a raw step dump is
+        # not a verdict. The hosted chain can fail together (rate limit,
+        # tool-call rejection), so retry once starting from a local model
+        # — qwen2.5-coder:7b first (the proven planner), else any local —
+        # before falling back to the dump.
+        local = next(
+            (m for m in _candidates("chat", prefer_hosted=False)
+             if m["id"] == "qwen2.5-coder:7b"),
+            _pick("chat", prefer_hosted=False))
+        try:
+            if local is None:
+                raise ModelUnavailable("no local model available")
+            final, used_id = _call(local, summary_messages, "chat")
+        except ModelUnavailable:
+            final, used_id = (
+                "## " + task_text + "\n" + summary_source, planner["id"])
 
     if blocked_note:
         final += "\n\n" + blocked_note
