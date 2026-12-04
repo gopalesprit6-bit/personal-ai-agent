@@ -605,3 +605,18 @@ carries v2.0 as its core:
   (ALL_V2_PROMPT_TESTS_PASS); `~/workspace/test-v3-prompt.py`
   was updated to the v2.0 lens/severity wording and renamed its
   final line to ALL_DOCTRINE_PROMPT_TESTS_PASS.
+
+## 22. v2.0 exact prompt (4 Dec 2026) — user correction
+
+The user said the doctrine must be EXACTLY the v2.0 text he pasted — no
+additions of mine. So `backend/security_doctrine.py` now contains only
+his v2.0 text (identity, 5-step cognitive algorithm, output grammar
+truncated at "No deviations. No fluff." as pasted). Removed: the SAFETY
+BOUNDARY section, the ReAct loop, the tool arsenal matrix, the tool-
+calling JSON schema, and the forensic-format details — all of those were
+mine/v3.0, not his. Consequences the user was told: (1) the prompt now
+has no authorisation/boundary rules at all; (2) §2 lists no output
+structure, so the agent picks its own format unless he pastes the rest.
+`DOCTRINE_SHORT` is the full v2.0 text; the plan/summary pointers are
+verbatim lines from it. Test: `~/workspace/test-v2-prompt.py`
+(ALL_V2_EXACT_PROMPT_TESTS_PASS). The old v3.0-era test file was removed.
