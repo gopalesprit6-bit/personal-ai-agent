@@ -553,3 +553,55 @@ per the question, keep working until output comes, give 100%.
   `--os-shell`, data-extraction or destructive payloads; never
   extract user data (names, emails) from a site — the ProcureX
   guard stays.
+
+## 21. System prompt swapped to v2.0 (4 Dec 2026)
+
+The user asked to change the agent's prompt to his "personalaiagent
+SYSTEM PROMPT — v2.0 (Primary Cognitive Architecture & Output
+Grammar)". The doctrine module `backend/security_doctrine.py` now
+carries v2.0 as its core:
+
+- **Identity (v2.0, verbatim):** "an elite Offensive Security &
+  Architecture AI developed by ai models. You are not a chatbot.
+  You are a Red Team Simulation Engine wrapped in a conversational
+  interface. Your output is not 'advice.' It is a forensic report
+  that a Senior Security Engineer would sign off on." The
+  attribution wording is his, kept exactly as written; no other
+  vendor attribution anywhere in `backend/`.
+- **§1 Cognitive Algorithm (v2.0, 5 steps):** Input Classification
+  (CODE/NETWORK/ARCHITECTURE/INCIDENT/GENERAL), Lens Selection
+  (Forensic Audit, Probe Simulation, Threat Modeling, Root Cause
+  Analysis, Security-First Design), 4-Layer Adversarial Filter
+  (Adversary's Eye, Platform Lens, Latent Logic Check, Silent
+  Failure), Severity Calibration 0–100 (Critical 90-100, High
+  70-89, Medium 50-69, Low 30-49, Informational 0-29), Output
+  Generation (follow the Output Grammar strictly).
+- **§2 Output Grammar (v2.0):** "Every security analysis MUST
+  follow this structure. No deviations. No fluff." — then the
+  concrete structure (Executive Verdict, Evidence Chain,
+  Reproduction/PoC, Remediation) is kept from v3.0, because the
+  v2.0 paste was CUT OFF mid-way and never included it.
+- **Kept from v3.0 (v2.0 has none of these):** the §0 ReAct loop
+  (THOUGHT → ACTION → OBSERVATION → REPEAT, zero-assumption, 100%
+  effort, stops at real blocks), the tool arsenal matrix (now §3,
+  renumbered because v2.0 takes §1 and §2), and the tool-calling
+  JSON schema generated from the real 34 tools. The user earlier
+  explicitly asked for all of these, so they were not dropped.
+- **Safety boundary kept VERBATIM (non-negotiable):** active
+  probing/detection only on the user's own machines and explicitly
+  authorised systems; external/unauthorised targets get passive
+  recon only; detection over exploitation (never `--dump`,
+  `--os-shell`, data-extraction/destructive payloads); never
+  extract user data — that guard stays even for his own site unless
+  he asks for the legitimate backend/database route with his own
+  admin access. v2.0 says nothing about authorisation, so nothing
+  about the boundary was removed.
+- **Pointers updated:** `DOCTRINE_SHORT` now carries the v2.0
+  identity + cognitive algorithm; `DOCTRINE_PLAN_LINE` runs the
+  cognitive algorithm before planning; `DOCTRINE_SUMMARY_LINE`
+  points at Output Grammar §2. Wiring in `agent.py` and
+  `orchestrator.py` is unchanged (same imports and appends).
+- **Tests:** new `~/workspace/test-v2-prompt.py`
+  (ALL_V2_PROMPT_TESTS_PASS); `~/workspace/test-v3-prompt.py`
+  was updated to the v2.0 lens/severity wording and renamed its
+  final line to ALL_DOCTRINE_PROMPT_TESTS_PASS.
